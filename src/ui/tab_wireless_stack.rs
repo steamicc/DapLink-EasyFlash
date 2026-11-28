@@ -31,12 +31,12 @@ use crate::{
     log_entries::{LogEntries, LogType},
     open_ocd_task,
     operator_tool::{
-        check_installed_stack, operator_error_string, upgrade_status_string, LineBuffer,
-        OperatorResult, OperatorVersionResult, UpgradeMonitor, UpgradeProgress,
+        operator_error_string, stack_check, upgrade_status_string, LineBuffer, OperatorResult,
+        OperatorVersionResult, StackCheck, UpgradeMonitor, UpgradeProgress,
     },
     stackfile_config::{
-        expected_stack_version, fus_action, fus_config, fus_version_string, wireless_stack_config,
-        FusAction, WirelessStackFile, BUNDLED_FUS_VERSION,
+        expected_stack_version, fus_action, fus_config, fus_recheck, fus_version_string,
+        wireless_stack_config, FusAction, FusRecheck, WirelessStackFile, BUNDLED_FUS_VERSION,
     },
 };
 
@@ -90,6 +90,11 @@ const FUS_UPGRADE_TIMEOUT: Duration = Duration::from_secs(300);
 const FUS_UPGRADE_SILENCE: Duration = Duration::from_secs(5);
 /// Interval between two "still in progress" lines in the log.
 const FUS_UPGRADE_PROGRESS_LOG: Duration = Duration::from_secs(15);
+/// How long VERSION is read again, after the FUS is idle, until it reports
+/// the new FUS or wireless stack (its table is refreshed when CPU2 boots).
+const VERSION_RECHECK_WINDOW: Duration = Duration::from_secs(30);
+/// Pause between two VERSION reads in that window.
+const VERSION_RECHECK_INTERVAL: Duration = Duration::from_secs(2);
 /// Most bytes read by one `poll_line` call.
 const POLL_LINE_MAX_BYTES: usize = 512;
 
@@ -293,6 +298,7 @@ impl TabWirelessStack {
         self.log.push(LogType::Info("FUS update".to_string()));
 
         let serial = self.serial_selected.as_ref().unwrap().clone();
+        let after_fus_upgrade = self.fus_upgrade_attempts > 0;
         message_runner!(async move |mut o| {
             Timer::after(Duration::from_secs(1)).await;
 
@@ -310,19 +316,58 @@ impl TabWirelessStack {
                 return;
             }
 
-            let line = match Self::send_and_read_serial(&mut port, VERSION_CMD, None, None).await {
-                Ok(s) => s,
-                Err(e) => {
-                    Self::error_handle(&mut o, e).await;
-                    return;
-                }
+            // Right after a FUS upgrade, the table can still show the old
+            // FUS for a while: read VERSION again before flashing the FUS
+            // once more (see `fus_recheck`).
+            let window = if after_fus_upgrade {
+                VERSION_RECHECK_WINDOW
+            } else {
+                Duration::ZERO
             };
-            let version = match Self::parse_result::<OperatorVersionResult>(&line) {
-                Ok(obj) => obj,
-                Err(e) => {
-                    Self::error_handle(&mut o, e).await;
-                    return;
+            let start = Instant::now();
+            let mut lines = LineBuffer::default();
+            let mut waiting_logged = false;
+            let version = loop {
+                let reply = match Self::read_version(&mut port, &mut lines).await {
+                    Ok(reply) => reply,
+                    Err(e) => {
+                        Self::error_handle(&mut o, e).await;
+                        return;
+                    }
+                };
+                match reply {
+                    Some(v)
+                        if fus_recheck(
+                            v.fus_version,
+                            after_fus_upgrade,
+                            start.elapsed(),
+                            window,
+                        ) == FusRecheck::Decide =>
+                    {
+                        break v
+                    }
+                    Some(v) => {
+                        if !waiting_logged {
+                            Self::send_log(
+                                &mut o,
+                                LogType::Info(format!(
+                                    "FUS reports v{} right after its upgrade: reading VERSION \
+                                     again for up to {} s while the FUS refreshes its table.",
+                                    fus_version_string(v.fus_version),
+                                    window.as_secs()
+                                )),
+                            )
+                            .await;
+                            waiting_logged = true;
+                        }
+                    }
+                    None if start.elapsed() >= window => {
+                        Self::error_handle(&mut o, "No answer to VERSION.".into()).await;
+                        return;
+                    }
+                    None => {}
                 }
+                Timer::after(VERSION_RECHECK_INTERVAL).await;
             };
 
             let fus_version = fus_version_string(version.fus_version);
@@ -917,9 +962,11 @@ impl TabWirelessStack {
         }
     }
 
-    /// Sends VERSION after a wireless stack install and checks the stack
-    /// version reported by the FUS. Answers to earlier STATUS commands may
-    /// still be queued: lines that are not a VERSION answer are skipped.
+    /// Sends VERSION after a wireless stack install until the FUS reports
+    /// the expected stack. The FUS refreshes its information table when
+    /// CPU2 boots, so right after the install it can still show 0 or the
+    /// old stack: keep reading for `VERSION_RECHECK_WINDOW` (see
+    /// `stack_check`).
     async fn verify_installed_stack(
         port_info: &SerialPortInfo,
         expected: (u32, u32),
@@ -928,44 +975,67 @@ impl TabWirelessStack {
         let mut port = Self::open_port(&port_info.port)
             .map_err(|e| format!("Failed to open serial port. Error: {e}"))?;
         let mut lines = LineBuffer::default();
+        let start = Instant::now();
+        let mut last: Option<OperatorVersionResult> = None;
 
-        for attempt in 1..=3 {
-            port.write_all(VERSION_CMD)
-                .map_err(|e| format!("Failed to write serial. Error: {e}"))?;
-            port.flush()
-                .map_err(|e| format!("Failed to flush serial. Error: {e}"))?;
-
-            let sent = Instant::now();
-            while sent.elapsed() < Duration::from_secs(3) {
-                let Some(line) = Self::poll_line(&mut port, &mut lines)? else {
-                    Timer::after(Duration::from_millis(50)).await;
-                    continue;
-                };
-                if let Ok(version) = Self::parse_result::<OperatorVersionResult>(&line) {
+        loop {
+            if let Some(version) = Self::read_version(&mut port, &mut lines).await? {
+                let changed = last.as_ref().is_none_or(|l| {
+                    l.ws_version != version.ws_version
+                        || l.copro_fw_version != version.copro_fw_version
+                });
+                if changed {
                     Self::send_log(
                         sender,
                         LogType::Info(format!(
-                            "[version] FUS v{}, wireless stack 0x{:08X}",
+                            "[version] {}s  |  FUS v{}, wireless stack 0x{:08X} ({})",
+                            start.elapsed().as_secs(),
                             fus_version_string(version.fus_version),
-                            version.ws_version
+                            version.ws_version,
+                            version.copro_fw_version
                         )),
                     )
                     .await;
-                    return check_installed_stack(version.ws_version, expected);
                 }
+                last = Some(version);
             }
 
-            Self::send_log(
-                sender,
-                LogType::Warning(format!("VERSION attempt #{attempt}: no answer.")),
-            )
-            .await;
+            let reply = last
+                .as_ref()
+                .map(|v| (v.ws_version, v.copro_fw_version.as_str()));
+            match stack_check(reply, expected, start.elapsed(), VERSION_RECHECK_WINDOW) {
+                StackCheck::Confirmed(version) => return Ok(version),
+                StackCheck::Failed(e) => return Err(e),
+                StackCheck::KeepWaiting => {
+                    Timer::after(VERSION_RECHECK_INTERVAL).await;
+                }
+            }
         }
+    }
 
-        Err(
-            "No answer to VERSION after the install: the installed stack could not be checked."
-                .into(),
-        )
+    /// Sends VERSION once and waits up to 3 s for its answer. Answers to
+    /// earlier STATUS commands may still be queued: lines that are not a
+    /// VERSION answer are skipped. `None` when no answer came.
+    async fn read_version(
+        port: &mut Box<dyn SerialPort>,
+        lines: &mut LineBuffer,
+    ) -> Result<Option<OperatorVersionResult>, String> {
+        port.write_all(VERSION_CMD)
+            .map_err(|e| format!("Failed to write serial. Error: {e}"))?;
+        port.flush()
+            .map_err(|e| format!("Failed to flush serial. Error: {e}"))?;
+
+        let sent = Instant::now();
+        while sent.elapsed() < Duration::from_secs(3) {
+            let Some(line) = Self::poll_line(port, lines)? else {
+                Timer::after(Duration::from_millis(50)).await;
+                continue;
+            };
+            if let Ok(version) = Self::parse_result::<OperatorVersionResult>(&line) {
+                return Ok(Some(version));
+            }
+        }
+        Ok(None)
     }
 
     /// Reads what the serial port has without blocking for more than the

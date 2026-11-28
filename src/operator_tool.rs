@@ -279,22 +279,76 @@ pub fn check_installed_stack(ws_version: u32, expected: (u32, u32)) -> Result<St
     let found = format!("{major}.{minor}.{sub}");
 
     if ws_version == 0 {
-        return Err(
-            "The FUS reports no wireless stack after the install (version 0). \
-             The install has failed: start again."
-                .to_string(),
-        );
+        return Err("The FUS reports no wireless stack (version 0).".to_string());
     }
 
     if (major, minor) != expected {
         return Err(format!(
-            "The FUS reports wireless stack v{found} (0x{ws_version:08X}) after the install, \
-             expected v{}.{}.x. The install has failed: start again.",
+            "The FUS reports wireless stack v{found} (0x{ws_version:08X}), expected v{}.{}.x.",
             expected.0, expected.1
         ));
     }
 
     Ok(found)
+}
+
+/// Major and minor of the `copro_fw_version` text of VERSION ("1.20.0"),
+/// which the operator gets from `SHCI_GetWirelessFwInfo`.
+pub fn parse_copro_version(text: &str) -> Option<(u32, u32)> {
+    let mut parts = text.trim().split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    Some((major, minor))
+}
+
+/// Decision after reading VERSION following a wireless stack install.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StackCheck {
+    /// The FUS reports the expected stack (version as text).
+    Confirmed(String),
+    /// Not yet: the FUS refreshes its information table when CPU2 boots,
+    /// so right after the install it can still show 0 or the old stack.
+    KeepWaiting,
+    /// Still not the expected stack at the end of the window.
+    Failed(String),
+}
+
+/// `reply` is the last VERSION answer (`ws_version`, `copro_fw_version`),
+/// `None` if none came yet. The stack is confirmed when either field has
+/// the expected major.minor: `ws_version` is read at a fixed offset of the
+/// table, which only holds the stack version while the FUS runs, and
+/// `copro_fw_version` comes from `SHCI_GetWirelessFwInfo`, which reads the
+/// table the right way whatever runs on CPU2.
+pub fn stack_check(
+    reply: Option<(u32, &str)>,
+    expected: (u32, u32),
+    elapsed: Duration,
+    window: Duration,
+) -> StackCheck {
+    let last = match reply {
+        Some((ws_version, copro)) => {
+            if let Ok(version) = check_installed_stack(ws_version, expected) {
+                return StackCheck::Confirmed(version);
+            }
+            if parse_copro_version(copro) == Some(expected) {
+                return StackCheck::Confirmed(copro.trim().to_string());
+            }
+            check_installed_stack(ws_version, expected)
+                .err()
+                .unwrap_or_default()
+        }
+        None => "No answer to VERSION.".to_string(),
+    };
+
+    if elapsed < window {
+        return StackCheck::KeepWaiting;
+    }
+
+    StackCheck::Failed(format!(
+        "The wireless stack version could not be confirmed {} s after the install. {last} \
+         Power-cycle the board, then check the wireless stack (for example BLE), or start again.",
+        window.as_secs()
+    ))
 }
 
 /// Splits the bytes of the serial port into lines. Keeps a partial line
@@ -519,6 +573,73 @@ mod tests {
         assert!(err.contains("v1.19.0"), "{err}");
         assert!(check_installed_stack(0x0214_0000, (1, 20)).is_err());
         assert!(check_installed_stack(0x0112_0000, (1, 18)).is_ok());
+    }
+
+    #[test]
+    fn stale_then_good_stack_version_is_confirmed() {
+        let window = Duration::from_secs(30);
+        let t = Duration::from_secs;
+        // Old stack still in the table right after IDLE.
+        assert_eq!(
+            stack_check(Some((0x0113_0000, "1.19.0")), (1, 20), t(0), window),
+            StackCheck::KeepWaiting
+        );
+        assert_eq!(
+            stack_check(None, (1, 20), t(3), window),
+            StackCheck::KeepWaiting
+        );
+        assert_eq!(
+            stack_check(Some((0x0114_0002, "1.20.0")), (1, 20), t(6), window),
+            StackCheck::Confirmed("1.20.0".to_string())
+        );
+    }
+
+    #[test]
+    fn zero_stack_version_keeps_waiting() {
+        let window = Duration::from_secs(30);
+        assert_eq!(
+            stack_check(Some((0, "0.0.0")), (1, 20), Duration::from_secs(10), window),
+            StackCheck::KeepWaiting
+        );
+    }
+
+    #[test]
+    fn copro_version_confirms_when_the_stack_runs() {
+        // With the stack running, the fixed offset no longer holds the
+        // version, but SHCI_GetWirelessFwInfo does.
+        assert_eq!(
+            stack_check(
+                Some((0x0001_2000, "1.20.0")),
+                (1, 20),
+                Duration::from_secs(1),
+                Duration::from_secs(30)
+            ),
+            StackCheck::Confirmed("1.20.0".to_string())
+        );
+        assert_eq!(parse_copro_version("1.18.0"), Some((1, 18)));
+        assert_eq!(parse_copro_version("garbage"), None);
+    }
+
+    #[test]
+    fn always_stale_stack_version_fails_after_the_window() {
+        let window = Duration::from_secs(30);
+        let stale = Some((0x0113_0000, "1.19.0"));
+        assert_eq!(
+            stack_check(stale, (1, 20), Duration::from_secs(29), window),
+            StackCheck::KeepWaiting
+        );
+        match stack_check(stale, (1, 20), Duration::from_secs(30), window) {
+            StackCheck::Failed(msg) => {
+                assert!(msg.contains("could not be confirmed"), "{msg}");
+                assert!(msg.contains("v1.19.0"), "{msg}");
+                assert!(msg.contains("Power-cycle"), "{msg}");
+            }
+            other => panic!("expected a failure, got {other:?}"),
+        }
+        match stack_check(None, (1, 20), window, window) {
+            StackCheck::Failed(msg) => assert!(msg.contains("No answer"), "{msg}"),
+            other => panic!("expected a failure, got {other:?}"),
+        }
     }
 
     #[test]

@@ -99,6 +99,35 @@ impl FusAction {
     }
 }
 
+/// Decision on a VERSION answer in the FUS step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FusRecheck {
+    /// Act on `fus_action` of this version.
+    Decide,
+    /// Read VERSION again: right after a FUS upgrade, the information
+    /// table is only refreshed when CPU2 boots, so it can still show the
+    /// old FUS (or 0) for a while. Flashing the FUS again on that stale
+    /// value must be avoided.
+    KeepWaiting,
+}
+
+/// `after_fus_upgrade`: this step follows a FUS flash. `elapsed`: time
+/// since the first VERSION of this step.
+pub fn fus_recheck(
+    fus_version: u32,
+    after_fus_upgrade: bool,
+    elapsed: std::time::Duration,
+    window: std::time::Duration,
+) -> FusRecheck {
+    if !after_fus_upgrade || elapsed >= window {
+        return FusRecheck::Decide;
+    }
+    match fus_action(fus_version) {
+        FusAction::Upgrade(_) | FusAction::Unsupported => FusRecheck::KeepWaiting,
+        FusAction::UpToDate | FusAction::Newer => FusRecheck::Decide,
+    }
+}
+
 /// Major and minor version of the bundled wireless stack, as the FUS
 /// reports it after the install (`WirelessStackVersion`). Every bundled
 /// stack is v1.20.x except BLE LLD (v1.18.0); the
@@ -232,6 +261,38 @@ mod tests {
         assert_eq!(fus_action(0x0102_0000).abort_message(0x0102_0000), None);
         let msg = fus_action(0x0300_0000).abort_message(0x0300_0000).unwrap();
         assert!(msg.contains("v3.0.0"), "{msg}");
+    }
+
+    #[test]
+    fn stale_fus_version_after_an_upgrade_is_read_again() {
+        use std::time::Duration;
+        let window = Duration::from_secs(30);
+        let t = Duration::from_secs;
+        // First pass (no FUS flashed yet): decide at once.
+        assert_eq!(
+            fus_recheck(0x0101_0000, false, t(0), window),
+            FusRecheck::Decide
+        );
+        // Right after a FUS upgrade: old version or 0 -> read again.
+        assert_eq!(
+            fus_recheck(0x0101_0000, true, t(0), window),
+            FusRecheck::KeepWaiting
+        );
+        assert_eq!(
+            fus_recheck(0x0000_0000, true, t(10), window),
+            FusRecheck::KeepWaiting
+        );
+        // Then the new version shows up.
+        assert_eq!(
+            fus_recheck(0x0102_0000, true, t(12), window),
+            FusRecheck::Decide
+        );
+        // Still old at the end of the window: decide (flash again, at most
+        // MAX_FUS_UPGRADE_ATTEMPTS times).
+        assert_eq!(
+            fus_recheck(0x0101_0000, true, t(30), window),
+            FusRecheck::Decide
+        );
     }
 
     /// Reads an Intel HEX file of `wireless_stack/` into (address, bytes).
