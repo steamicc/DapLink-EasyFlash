@@ -95,7 +95,12 @@ fn major_minor(version: u32) -> (u32, u32) {
 }
 
 /// `Some(text)` when the VERSION answer shows the goal reached.
-pub fn goal_reached(goal: UpgradeGoal, seen: &VersionSeen) -> Option<String> {
+/// `previous` is the VERSION answer read just before, if any.
+pub fn goal_reached(
+    goal: UpgradeGoal,
+    seen: &VersionSeen,
+    previous: Option<&VersionSeen>,
+) -> Option<String> {
     match (goal, seen) {
         (UpgradeGoal::Stack { expected }, VersionSeen::StackRunning { version, text })
             if *version == Some(expected) =>
@@ -105,10 +110,15 @@ pub fn goal_reached(goal: UpgradeGoal, seen: &VersionSeen) -> Option<String> {
         (UpgradeGoal::Stack { .. }, _) => None,
         // CPU2 cannot run a stack while the FUS works: the FUS is done. Its
         // version is read again by the next step (STATUS + VERSION, as
-        // before any install).
-        (UpgradeGoal::Fus, VersionSeen::StackRunning { .. }) => {
-            Some("a wireless stack runs, the FUS is done".to_string())
+        // before any install). Right after a reset, before CPU2 fills its
+        // table, VERSION can read zeros (fus_version 0, "0.0.0"): require a
+        // real stack version, read twice in a row.
+        (UpgradeGoal::Fus, VersionSeen::StackRunning { version, text })
+            if version.is_some() && previous == Some(seen) =>
+        {
+            Some(format!("wireless stack v{text} runs, the FUS is done"))
         }
+        (UpgradeGoal::Fus, VersionSeen::StackRunning { .. }) => None,
         (UpgradeGoal::Fus, VersionSeen::Fus { fus_version, .. }) => {
             match fus_action(*fus_version) {
                 FusAction::Upgrade(_) | FusAction::Unsupported => None,
@@ -350,7 +360,7 @@ async fn observe<I: UpgradeIo>(
                 )))
                 .await;
             }
-            let reached = goal_reached(goal, &seen);
+            let reached = goal_reached(goal, &seen, last_seen.as_ref());
             *last_seen = Some(seen);
             if let Some(text) = reached {
                 return Ok(Some(text));
@@ -775,6 +785,54 @@ mod tests {
         assert!(err.contains("v1.1.0"), "{err}");
         assert_eq!(board.sent("START"), 0);
         assert_eq!(board.sent("STATUS"), 0);
+    }
+
+    const V_ZEROS: &str = r#"{"command": "Version", "status": 0, "fus_version": 0, "copro_fw_version": "0.0.0", "ws_version": 0}"#;
+
+    #[test]
+    fn fus_upgrade_ignores_zeros_and_needs_two_stack_readings() {
+        let zeros: OperatorVersionResult = serde_json::from_str(V_ZEROS).unwrap();
+        let zeros = classify_version(&zeros);
+        let running: OperatorVersionResult = serde_json::from_str(V_RUNNING_1_20).unwrap();
+        let running = classify_version(&running);
+        let fus = UpgradeGoal::Fus;
+
+        // Table not filled yet: never done, even read twice.
+        assert_eq!(goal_reached(fus, &zeros, None), None);
+        assert_eq!(goal_reached(fus, &zeros, Some(&zeros)), None);
+        // A real stack version: done only on the second identical reading.
+        assert_eq!(goal_reached(fus, &running, Some(&zeros)), None);
+        assert!(goal_reached(fus, &running, Some(&running)).is_some());
+
+        // Through the follow-up: zeros for 10 s, then the stack runs.
+        let mut board = FakeBoard::new(|cmd, now| match cmd {
+            "UPGRADE" => vec![(ms(100), ACK.into())],
+            "VERSION" if now < Duration::from_secs(10) => vec![(ms(10), V_ZEROS.into())],
+            "VERSION" => vec![(ms(10), V_RUNNING_1_20.into())],
+            _ => vec![],
+        });
+        let done = run(&mut board, fus).unwrap();
+        assert!(done.contains("1.20.0"), "{done}");
+        assert!(board.now >= Duration::from_secs(12), "{:?}", board.now);
+        assert!(board.sent("VERSION") >= 4);
+        assert_eq!(board.sent("STATUS"), 0);
+        assert_eq!(board.sent("START"), 0);
+
+        // Zeros only: not confirmed.
+        let mut board = FakeBoard::new(|cmd, _| match cmd {
+            "UPGRADE" => vec![(ms(100), ACK.into())],
+            "VERSION" => vec![(ms(10), V_ZEROS.into())],
+            _ => vec![],
+        });
+        assert!(run(&mut board, fus).is_err());
+        assert_eq!(board.sent("START"), 0);
+    }
+
+    #[test]
+    fn stack_goal_ignores_zeros() {
+        let zeros: OperatorVersionResult = serde_json::from_str(V_ZEROS).unwrap();
+        let zeros = classify_version(&zeros);
+        assert_eq!(goal_reached(STACK, &zeros, Some(&zeros)), None);
     }
 
     #[test]
