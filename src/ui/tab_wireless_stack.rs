@@ -31,12 +31,12 @@ use crate::{
     log_entries::{LogEntries, LogType},
     open_ocd_task,
     operator_tool::{
-        operator_error_string, upgrade_status_string, LineBuffer, OperatorResult,
-        OperatorVersionResult, UpgradeMonitor, UpgradeProgress,
+        check_installed_stack, operator_error_string, upgrade_status_string, LineBuffer,
+        OperatorResult, OperatorVersionResult, UpgradeMonitor, UpgradeProgress,
     },
     stackfile_config::{
-        fus_action, fus_config, fus_version_string, wireless_stack_config, FusAction,
-        WirelessStackFile, BUNDLED_FUS_VERSION,
+        expected_stack_version, fus_action, fus_config, fus_version_string, wireless_stack_config,
+        FusAction, WirelessStackFile, BUNDLED_FUS_VERSION,
     },
 };
 
@@ -90,6 +90,8 @@ const FUS_UPGRADE_TIMEOUT: Duration = Duration::from_secs(300);
 const FUS_UPGRADE_SILENCE: Duration = Duration::from_secs(5);
 /// Interval between two "still in progress" lines in the log.
 const FUS_UPGRADE_PROGRESS_LOG: Duration = Duration::from_secs(15);
+/// Most bytes read by one `poll_line` call.
+const POLL_LINE_MAX_BYTES: usize = 512;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct TabWirelessStack {
@@ -106,7 +108,7 @@ pub struct TabWirelessStack {
     fus_upgrade_attempts: u32,
 }
 
-const ALL_STACK: [WirelessStackFile; 21] = [
+pub(crate) const ALL_STACK: [WirelessStackFile; 21] = [
     WirelessStackFile::BleHciAdvScan,
     WirelessStackFile::BleHciExt,
     WirelessStackFile::BleHci,
@@ -324,9 +326,15 @@ impl TabWirelessStack {
             };
 
             let fus_version = fus_version_string(version.fus_version);
-            let mut fus: Option<&str> = None;
+            let action = fus_action(version.fus_version);
 
-            match fus_action(version.fus_version) {
+            if let Some(message) = action.abort_message(version.fus_version) {
+                Self::send_log(&mut o, LogType::Error(message)).await;
+                Self::send_step(&mut o, FwStep::Ready).await;
+                return;
+            }
+
+            let fus = match action {
                 FusAction::Upgrade(file) => {
                     Self::send_log(
                         &mut o,
@@ -335,39 +343,17 @@ impl TabWirelessStack {
                         )),
                     )
                     .await;
-                    fus = Some(fus_config(file));
+                    Some(fus_config(file))
                 }
-                FusAction::UpToDate => {
+                _ => {
                     Self::send_log(
                         &mut o,
                         LogType::Info(format!("FUS v{fus_version} is up to date")),
                     )
                     .await;
+                    None
                 }
-                FusAction::Newer => {
-                    Self::send_log(
-                        &mut o,
-                        LogType::Warning(format!(
-                            "FUS v{fus_version} is newer than the bundled FUS v{BUNDLED_FUS_VERSION}: \
-                             it is kept (a FUS is never downgraded). ST states that FUS v2 can install \
-                             this wireless stack, but this has not been tested on the STeaMi."
-                        )),
-                    )
-                    .await;
-                }
-                FusAction::Unsupported => {
-                    Self::send_log(
-                        &mut o,
-                        LogType::Error(format!(
-                            "Unknown FUS version v{fus_version} (0x{:08X}). Abort.",
-                            version.fus_version
-                        )),
-                    )
-                    .await;
-                    Self::send_step(&mut o, FwStep::Ready).await;
-                    return;
-                }
-            }
+            };
 
             match fus {
                 Some(file) => Self::send_step(&mut o, FwStep::StepFlashFUS(file.to_string())).await,
@@ -497,6 +483,7 @@ impl TabWirelessStack {
 
         let serial = self.serial_selected.as_ref().unwrap().clone();
         let fw = wireless_stack_config(self.fw_selected);
+        let expected = expected_stack_version(self.fw_selected);
         message_runner!(async move |mut o| {
             if let Err(e) = Self::prepare_merged_hex(fw) {
                 Self::error_handle(&mut o, e).await;
@@ -532,11 +519,17 @@ impl TabWirelessStack {
             };
 
             Self::send_log(&mut o, LogType::Info("Send UPGRADE command".into())).await;
-            match Self::fus_upgrade_cmd(&serial, &mut o).await {
-                Ok(_) => {
+            if let Err(e) = Self::fus_upgrade_cmd(&serial, &mut o).await {
+                Self::error_handle(&mut o, e).await;
+                return;
+            }
+
+            // The FUS is idle again: check that it reports the stack.
+            match Self::verify_installed_stack(&serial, expected, &mut o).await {
+                Ok(version) => {
                     Self::send_log(
                         &mut o,
-                        LogType::Info("Wireless stack is now flashed !".into()),
+                        LogType::Info(format!("Wireless stack v{version} is now flashed !")),
                     )
                     .await;
                     Self::send_step(&mut o, FwStep::Ready).await;
@@ -810,7 +803,7 @@ impl TabWirelessStack {
 
         Timer::after(Duration::from_secs(5)).await;
 
-        port.write(UPGRADE_CMD)
+        port.write_all(UPGRADE_CMD)
             .map_err(|e| format!("Failed to write serial. Error: {e}"))?;
         port.flush()
             .map_err(|e| format!("Failed to flush serial. Error: {e}"))?;
@@ -897,10 +890,82 @@ impl TabWirelessStack {
 
             match monitor.on_result(&result) {
                 UpgradeProgress::Waiting => {}
-                UpgradeProgress::Done => return Ok(()),
+                UpgradeProgress::Done => {
+                    Self::send_log(
+                        sender,
+                        LogType::Info(format!(
+                            "[upgrade] FUS idle again after {} s (ONGOING state observed: {}).",
+                            start.elapsed().as_secs(),
+                            if monitor.saw_ongoing() { "yes" } else { "no" }
+                        )),
+                    )
+                    .await;
+                    for error in monitor.unconfirmed_errors() {
+                        Self::send_log(
+                            sender,
+                            LogType::Warning(format!(
+                                "[upgrade] error read once and not confirmed: {}",
+                                operator_error_string(*error)
+                            )),
+                        )
+                        .await;
+                    }
+                    return Ok(());
+                }
                 UpgradeProgress::Failed(e) => return Err(e),
             }
         }
+    }
+
+    /// Sends VERSION after a wireless stack install and checks the stack
+    /// version reported by the FUS. Answers to earlier STATUS commands may
+    /// still be queued: lines that are not a VERSION answer are skipped.
+    async fn verify_installed_stack(
+        port_info: &SerialPortInfo,
+        expected: (u32, u32),
+        sender: &mut Sender<TabWsMessage>,
+    ) -> Result<String, String> {
+        let mut port = Self::open_port(&port_info.port)
+            .map_err(|e| format!("Failed to open serial port. Error: {e}"))?;
+        let mut lines = LineBuffer::default();
+
+        for attempt in 1..=3 {
+            port.write_all(VERSION_CMD)
+                .map_err(|e| format!("Failed to write serial. Error: {e}"))?;
+            port.flush()
+                .map_err(|e| format!("Failed to flush serial. Error: {e}"))?;
+
+            let sent = Instant::now();
+            while sent.elapsed() < Duration::from_secs(3) {
+                let Some(line) = Self::poll_line(&mut port, &mut lines)? else {
+                    Timer::after(Duration::from_millis(50)).await;
+                    continue;
+                };
+                if let Ok(version) = Self::parse_result::<OperatorVersionResult>(&line) {
+                    Self::send_log(
+                        sender,
+                        LogType::Info(format!(
+                            "[version] FUS v{}, wireless stack 0x{:08X}",
+                            fus_version_string(version.fus_version),
+                            version.ws_version
+                        )),
+                    )
+                    .await;
+                    return check_installed_stack(version.ws_version, expected);
+                }
+            }
+
+            Self::send_log(
+                sender,
+                LogType::Warning(format!("VERSION attempt #{attempt}: no answer.")),
+            )
+            .await;
+        }
+
+        Err(
+            "No answer to VERSION after the install: the installed stack could not be checked."
+                .into(),
+        )
     }
 
     /// Reads what the serial port has without blocking for more than the
@@ -910,8 +975,10 @@ impl TabWirelessStack {
         port: &mut Box<dyn SerialPort>,
         lines: &mut LineBuffer,
     ) -> Result<Option<String>, String> {
+        // Bounded, so that the caller checks its timeout even if the port
+        // keeps sending bytes without a newline.
         let mut buf = [0u8];
-        loop {
+        for _ in 0..POLL_LINE_MAX_BYTES {
             match port.read(&mut buf) {
                 Ok(0) => return Ok(None),
                 Ok(_) => {
@@ -932,6 +999,7 @@ impl TabWirelessStack {
                 Err(e) => return Err(format!("Failed to read data. Error: {e}")),
             }
         }
+        Ok(None)
     }
 }
 

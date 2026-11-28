@@ -109,6 +109,10 @@ pub fn upgrade_status_string(status_code: u32) -> &'static str {
 /// (FUS not running) and 0xFF (unknown) are not in this list: they are
 /// what CPU2 answers while it runs the wireless stack or reboots, which
 /// can happen between two states of a successful upgrade.
+///
+/// The error byte only means something when the state is 0xFF
+/// (`shci.h`): `SHCI_C2_FUS_GetState` copies it from an uninitialised
+/// buffer whatever the state.
 pub fn is_fus_failure_code(error: u32) -> bool {
     matches!(error, 0x01..=0x0A | 0x11)
 }
@@ -134,12 +138,21 @@ pub enum UpgradeProgress {
 /// (`*_ONGOING`), or once the operator has been restarted (the FUS reboots
 /// the device while it installs, which also restarts the operator), so that
 /// an idle state read before the FUS starts is not taken for the end.
+/// `Done` is not a proof that the image was installed: the caller checks
+/// the installed version afterwards.
+///
+/// The error byte is only read when the state is 0xFF, and a 0xFF state
+/// with a failure code must be read twice in a row to fail: 0xFF is also
+/// `SHCI_FUS_CMD_NOT_SUPPORTED`, answered by the wireless stack.
 #[derive(Debug, Default, Clone)]
 pub struct UpgradeMonitor {
     acked: bool,
     saw_ongoing: bool,
     operator_restarted: bool,
-    errors: Vec<u32>,
+    /// 0xFF + failure code read once, waiting for a second read.
+    pending_error: Option<u32>,
+    /// Failure codes read once and not confirmed.
+    unconfirmed_errors: Vec<u32>,
     last_state: Option<(u32, u32)>,
 }
 
@@ -173,27 +186,51 @@ impl UpgradeMonitor {
     /// One `SHCI_C2_FUS_GetState` result (state, error code).
     pub fn on_state(&mut self, status: u32, error: u32) -> UpgradeProgress {
         self.last_state = Some((status, error));
+        let state = fus_state(status);
 
-        if is_fus_failure_code(error) && !self.errors.contains(&error) {
-            self.errors.push(error);
+        // A failure code read once: fail only if the next read confirms it.
+        if let Some(pending) = self.pending_error.take() {
+            if state == FusState::Error && error == pending {
+                return UpgradeProgress::Failed(format!(
+                    "The FUS reported an error during the upgrade (read twice): {}",
+                    operator_error_string(error)
+                ));
+            }
+            if !self.unconfirmed_errors.contains(&pending) {
+                self.unconfirmed_errors.push(pending);
+            }
         }
 
-        match fus_state(status) {
+        match state {
             FusState::FwUpgradeOngoing | FusState::FusUpgradeOngoing | FusState::ServiceOngoing => {
                 self.saw_ongoing = true;
                 UpgradeProgress::Waiting
             }
-            FusState::Error if is_fus_failure_code(error) => self.failed(),
-            // 0xFF with 0xFE (not running), 0x00 or 0xFF: CPU2 runs the
-            // wireless stack or is rebooting. The next GetState switches it
-            // to the FUS, so keep polling.
-            FusState::Error => UpgradeProgress::Waiting,
-            FusState::Idle if !self.errors.is_empty() => self.failed(),
+            FusState::Error => {
+                if is_fus_failure_code(error) {
+                    self.pending_error = Some(error);
+                }
+                // 0xFF with 0xFE (not running), 0x00 or 0xFF: CPU2 runs the
+                // wireless stack or is rebooting. The next GetState switches
+                // it to the FUS, so keep polling.
+                UpgradeProgress::Waiting
+            }
             FusState::Idle if self.saw_ongoing || self.operator_restarted => UpgradeProgress::Done,
             // Idle before the FUS was seen working: not the end yet.
             FusState::Idle => UpgradeProgress::Waiting,
             FusState::Unknown => UpgradeProgress::Waiting,
         }
+    }
+
+    /// True once a `*_ONGOING` state has been read.
+    pub fn saw_ongoing(&self) -> bool {
+        self.saw_ongoing
+    }
+
+    /// Failure codes read once with state 0xFF and not confirmed by the
+    /// next read.
+    pub fn unconfirmed_errors(&self) -> &[u32] {
+        &self.unconfirmed_errors
     }
 
     /// The operator has stopped printing states: the FUS has reset the
@@ -229,14 +266,35 @@ impl UpgradeMonitor {
             limit.as_secs()
         )))
     }
+}
 
-    fn failed(&self) -> UpgradeProgress {
-        let mut message = String::from("The FUS reported an error during the upgrade:");
-        for error in &self.errors {
-            message += &format!("\r\n{}", operator_error_string(*error));
-        }
-        UpgradeProgress::Failed(message)
+/// Checks the wireless stack version read with VERSION after an install
+/// (`WirelessStackVersion` of the FUS device information table: major,
+/// minor and sub version in the three upper bytes). Returns the version as
+/// text when its major and minor are the expected ones.
+pub fn check_installed_stack(ws_version: u32, expected: (u32, u32)) -> Result<String, String> {
+    let major = (ws_version >> 24) & 0xFF;
+    let minor = (ws_version >> 16) & 0xFF;
+    let sub = (ws_version >> 8) & 0xFF;
+    let found = format!("{major}.{minor}.{sub}");
+
+    if ws_version == 0 {
+        return Err(
+            "The FUS reports no wireless stack after the install (version 0). \
+             The install has failed: start again."
+                .to_string(),
+        );
     }
+
+    if (major, minor) != expected {
+        return Err(format!(
+            "The FUS reports wireless stack v{found} (0x{ws_version:08X}) after the install, \
+             expected v{}.{}.x. The install has failed: start again.",
+            expected.0, expected.1
+        ));
+    }
+
+    Ok(found)
 }
 
 /// Splits the bytes of the serial port into lines. Keeps a partial line
@@ -374,10 +432,12 @@ mod tests {
     }
 
     #[test]
-    fn error_state_fails() {
+    fn error_state_read_twice_fails() {
         let mut m = UpgradeMonitor::new();
         assert_eq!(m.on_ack(0), UpgradeProgress::Waiting);
         assert_eq!(m.on_state(0x10, 0), UpgradeProgress::Waiting);
+        // Once: could be the wireless stack answering 0xFF.
+        assert_eq!(m.on_state(0xFF, 0x03), UpgradeProgress::Waiting);
         match m.on_state(0xFF, 0x03) {
             UpgradeProgress::Failed(msg) => assert!(msg.contains("IMG_NOT_AUTHENTIC"), "{msg}"),
             other => panic!("expected a failure, got {other:?}"),
@@ -385,16 +445,35 @@ mod tests {
     }
 
     #[test]
-    fn error_code_then_idle_fails() {
-        // Seen on the ST forum: ONGOING, then an error code, then IDLE.
+    fn single_error_state_then_idle_goes_on() {
         let mut m = UpgradeMonitor::new();
         assert_eq!(m.on_ack(0), UpgradeProgress::Waiting);
         assert_eq!(m.on_state(0x10, 0), UpgradeProgress::Waiting);
+        assert_eq!(m.on_state(0xFF, 0x03), UpgradeProgress::Waiting);
+        assert_eq!(m.on_state(0x00, 0), UpgradeProgress::Done);
+        assert_eq!(m.unconfirmed_errors(), &[0x03]);
+
+        // A different code on the second read does not confirm the first.
+        let mut m = UpgradeMonitor::new();
+        assert_eq!(m.on_state(0x10, 0), UpgradeProgress::Waiting);
+        assert_eq!(m.on_state(0xFF, 0x03), UpgradeProgress::Waiting);
+        assert_eq!(m.on_state(0xFF, 0x06), UpgradeProgress::Waiting);
+        assert_eq!(m.on_state(0x10, 0), UpgradeProgress::Waiting);
+        assert_eq!(m.on_state(0x00, 0), UpgradeProgress::Done);
+        assert_eq!(m.unconfirmed_errors(), &[0x03, 0x06]);
+    }
+
+    #[test]
+    fn error_byte_outside_the_error_state_is_ignored() {
+        // GetState copies the error byte from an uninitialised buffer: it
+        // only means something when the state is 0xFF.
+        let mut m = UpgradeMonitor::new();
+        assert_eq!(m.on_ack(0), UpgradeProgress::Waiting);
         assert_eq!(m.on_state(0x10, 0x06), UpgradeProgress::Waiting);
-        match m.on_state(0x00, 0) {
-            UpgradeProgress::Failed(msg) => assert!(msg.contains("ERSERROR"), "{msg}"),
-            other => panic!("expected a failure, got {other:?}"),
-        }
+        assert_eq!(m.on_state(0x10, 0x06), UpgradeProgress::Waiting);
+        assert!(m.saw_ongoing());
+        assert_eq!(m.on_state(0x00, 0x03), UpgradeProgress::Done);
+        assert!(m.unconfirmed_errors().is_empty());
     }
 
     #[test]
@@ -421,6 +500,25 @@ mod tests {
             }
             other => panic!("expected a failure, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn installed_stack_version_is_checked() {
+        assert_eq!(
+            check_installed_stack(0x0114_0002, (1, 20)),
+            Ok("1.20.0".to_string())
+        );
+        assert_eq!(
+            check_installed_stack(0x0114_0100, (1, 20)),
+            Ok("1.20.1".to_string())
+        );
+        // Nothing installed (the stack was deleted before the install).
+        assert!(check_installed_stack(0, (1, 20)).is_err());
+        // The previous stack, or another one.
+        let err = check_installed_stack(0x0113_0000, (1, 20)).unwrap_err();
+        assert!(err.contains("v1.19.0"), "{err}");
+        assert!(check_installed_stack(0x0214_0000, (1, 20)).is_err());
+        assert!(check_installed_stack(0x0112_0000, (1, 18)).is_ok());
     }
 
     #[test]

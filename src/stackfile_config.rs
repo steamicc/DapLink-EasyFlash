@@ -44,15 +44,16 @@ pub const BUNDLED_FUS_VERSION: &str = "1.2.0";
 /// STM32WB coprocessor binaries (STM32CubeWB,
 /// `Projects/STM32WB_Copro_Wireless_Binaries/STM32WB5x/Release_Notes.html`):
 /// 0.5.3 -> 1.2.0 with the image for 0.5.3, 1.x (x < 2) -> 1.2.0, then
-/// 1.2.0 -> 2.x. A FUS is never downgraded.
+/// 1.2.0 -> 2.x. A FUS is never downgraded, and EasyFlash only installs a
+/// wireless stack with FUS 1.2.x.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FusAction {
     /// Flash this bundled FUS, then check the version again.
     Upgrade(FusFile),
     /// The FUS is the newest bundled one (1.2.x).
     UpToDate,
-    /// The FUS (2.x) is newer than the bundled one: keep it. ST states that
-    /// FUS 2.x installs every type of coprocessor binary.
+    /// The FUS (2.x) is newer than the bundled one. Never tested with
+    /// EasyFlash: stop without deleting the wireless stack.
     Newer,
     /// Not a FUS version known by ST's upgrade steps: do nothing.
     Unsupported,
@@ -74,6 +75,39 @@ pub fn fus_action(fus_version: u32) -> FusAction {
         (1, 2) => FusAction::UpToDate,
         (2, _) => FusAction::Newer,
         _ => FusAction::Unsupported,
+    }
+}
+
+impl FusAction {
+    /// Message to stop with, before anything is deleted or flashed. `None`
+    /// when the process goes on.
+    pub fn abort_message(self, fus_version: u32) -> Option<String> {
+        let version = fus_version_string(fus_version);
+        match self {
+            FusAction::Upgrade(_) | FusAction::UpToDate => None,
+            FusAction::Newer => Some(format!(
+                "FUS v{version} is newer than the bundled FUS v{BUNDLED_FUS_VERSION}. \
+                 EasyFlash has not been tested with FUS v2 and stops here: the wireless \
+                 stack on the board has not been touched. Update the wireless stack with \
+                 STM32CubeProgrammer over USB (ST: with FUS v2.0.0, coprocessor binaries \
+                 can only be installed through the USB interface)."
+            )),
+            FusAction::Unsupported => Some(format!(
+                "Unknown FUS version v{version} (0x{fus_version:08X}). Abort."
+            )),
+        }
+    }
+}
+
+/// Major and minor version of the bundled wireless stack, as the FUS
+/// reports it after the install (`WirelessStackVersion`). Every bundled
+/// stack is v1.20.x except BLE LLD (v1.18.0); the
+/// `bundled_stack_versions_match_the_hex_files` test reads them from the
+/// image footers.
+pub const fn expected_stack_version(file: WirelessStackFile) -> (u32, u32) {
+    match file {
+        WirelessStackFile::BleLld => (1, 18),
+        _ => (1, 20),
     }
 }
 
@@ -177,13 +211,73 @@ mod tests {
     }
 
     #[test]
-    fn fus_2_x_is_newer_and_never_downgraded() {
+    fn fus_2_x_is_newer_and_aborts() {
         for version in [0x0200_0000, 0x0201_0000, 0x0202_0000, 0x0209_0100] {
             assert_eq!(
                 fus_action(version),
                 FusAction::Newer,
                 "{}",
                 fus_version_string(version)
+            );
+            let msg = fus_action(version).abort_message(version).unwrap();
+            assert!(msg.contains("STM32CubeProgrammer"), "{msg}");
+            assert!(msg.contains("USB"), "{msg}");
+        }
+    }
+
+    #[test]
+    fn only_fus_upgrade_and_up_to_date_go_on() {
+        assert_eq!(fus_action(0x0005_0300).abort_message(0x0005_0300), None);
+        assert_eq!(fus_action(0x0101_0000).abort_message(0x0101_0000), None);
+        assert_eq!(fus_action(0x0102_0000).abort_message(0x0102_0000), None);
+        let msg = fus_action(0x0300_0000).abort_message(0x0300_0000).unwrap();
+        assert!(msg.contains("v3.0.0"), "{msg}");
+    }
+
+    /// Reads an Intel HEX file of `wireless_stack/` into (address, bytes).
+    fn load_hex(name: &str) -> Vec<u8> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("wireless_stack")
+            .join(name);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut data = std::collections::BTreeMap::new();
+        let mut base = 0u32;
+        for line in text.lines() {
+            let bytes: Vec<u8> = (1..line.trim().len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&line[i..i + 2], 16).unwrap())
+                .collect();
+            let (len, addr, kind) = (
+                bytes[0] as usize,
+                u32::from(bytes[1]) << 8 | u32::from(bytes[2]),
+                bytes[3],
+            );
+            match kind {
+                0 => {
+                    for (i, b) in bytes[4..4 + len].iter().enumerate() {
+                        data.insert(base + addr + i as u32, *b);
+                    }
+                }
+                4 => base = (u32::from(bytes[4]) << 8 | u32::from(bytes[5])) << 16,
+                _ => {}
+            }
+        }
+        let (lo, hi) = (*data.keys().next().unwrap(), *data.keys().last().unwrap());
+        (lo..=hi).map(|a| *data.get(&a).unwrap_or(&0xFF)).collect()
+    }
+
+    #[test]
+    fn bundled_stack_versions_match_the_hex_files() {
+        // The image footer holds the stack version 92 bytes before the end
+        // of the image (same encoding as WirelessStackVersion).
+        for file in crate::ui::tab_wireless_stack::ALL_STACK {
+            let image = load_hex(wireless_stack_config(file));
+            let at = image.len() - 92;
+            let word = u32::from_le_bytes(image[at..at + 4].try_into().unwrap());
+            assert_eq!(
+                ((word >> 24) & 0xFF, (word >> 16) & 0xFF),
+                expected_stack_version(file),
+                "{file} (0x{word:08X})"
             );
         }
     }
