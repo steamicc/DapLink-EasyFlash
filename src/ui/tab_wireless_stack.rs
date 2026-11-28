@@ -4,7 +4,7 @@ use std::{
     future::Future,
     io::{self, Write},
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use async_io::Timer;
@@ -31,9 +31,13 @@ use crate::{
     log_entries::{LogEntries, LogType},
     open_ocd_task,
     operator_tool::{
-        operator_error_string, upgrade_status_string, OperatorResult, OperatorVersionResult,
+        operator_error_string, upgrade_status_string, LineBuffer, OperatorResult,
+        OperatorVersionResult, UpgradeMonitor, UpgradeProgress,
     },
-    stackfile_config::{fus_config, wireless_stack_config, FusFile, WirelessStackFile},
+    stackfile_config::{
+        fus_action, fus_config, fus_version_string, wireless_stack_config, FusAction,
+        WirelessStackFile, BUNDLED_FUS_VERSION,
+    },
 };
 
 use super::{
@@ -76,6 +80,16 @@ pub struct SerialPortInfo {
 }
 
 const MAX_FUS_UPGRADE_ATTEMPTS: u32 = 3;
+
+/// Longest wait for the FUS to finish an UPGRADE (wireless stack install or
+/// FUS upgrade), from the moment the command is sent.
+const FUS_UPGRADE_TIMEOUT: Duration = Duration::from_secs(300);
+/// The operator prints a FUS state every 100 ms during an UPGRADE. After
+/// this much silence it has been restarted by a reset of the FUS (or its
+/// loop has ended), and the state is asked with STATUS.
+const FUS_UPGRADE_SILENCE: Duration = Duration::from_secs(5);
+/// Interval between two "still in progress" lines in the log.
+const FUS_UPGRADE_PROGRESS_LOG: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct TabWirelessStack {
@@ -309,33 +323,50 @@ impl TabWirelessStack {
                 }
             };
 
-            let major = (version.fus_version & 0xFF000000) >> 24;
-            let minor = (version.fus_version & 0x00FF0000) >> 16;
-
+            let fus_version = fus_version_string(version.fus_version);
             let mut fus: Option<&str> = None;
 
-            if major == 0x00 {
-                fus = Some(fus_config(FusFile::FusFor0_5_3));
-            } else if major == 0x01 && minor < 0x02 {
-                fus = Some(fus_config(FusFile::Fus1_2_0));
-            } else if major == 0x01 && minor == 0x02 {
-                Self::send_log(&mut o, LogType::Info("FUS is up to date".to_string())).await;
-            } else if major == 0x02 {
-                Self::send_log(
-                    &mut o,
-                    LogType::Warning(
-                        "FUS is ahead ! Let's give it a try. But it could fail...".to_string(),
-                    ),
-                )
-                .await;
-            } else {
-                Self::send_log(
-                    &mut o,
-                    LogType::Error("Unknown FUS version. Abort.".to_string()),
-                )
-                .await;
-                Self::send_step(&mut o, FwStep::Ready).await;
-                return;
+            match fus_action(version.fus_version) {
+                FusAction::Upgrade(file) => {
+                    Self::send_log(
+                        &mut o,
+                        LogType::Info(format!(
+                            "FUS v{fus_version} must be upgraded (bundled FUS: v{BUNDLED_FUS_VERSION})."
+                        )),
+                    )
+                    .await;
+                    fus = Some(fus_config(file));
+                }
+                FusAction::UpToDate => {
+                    Self::send_log(
+                        &mut o,
+                        LogType::Info(format!("FUS v{fus_version} is up to date")),
+                    )
+                    .await;
+                }
+                FusAction::Newer => {
+                    Self::send_log(
+                        &mut o,
+                        LogType::Warning(format!(
+                            "FUS v{fus_version} is newer than the bundled FUS v{BUNDLED_FUS_VERSION}: \
+                             it is kept (a FUS is never downgraded). ST states that FUS v2 can install \
+                             this wireless stack, but this has not been tested on the STeaMi."
+                        )),
+                    )
+                    .await;
+                }
+                FusAction::Unsupported => {
+                    Self::send_log(
+                        &mut o,
+                        LogType::Error(format!(
+                            "Unknown FUS version v{fus_version} (0x{:08X}). Abort.",
+                            version.fus_version
+                        )),
+                    )
+                    .await;
+                    Self::send_step(&mut o, FwStep::Ready).await;
+                    return;
+                }
             }
 
             match fus {
@@ -784,38 +815,122 @@ impl TabWirelessStack {
         port.flush()
             .map_err(|e| format!("Failed to flush serial. Error: {e}"))?;
 
-        let mut errors = String::new();
+        // The first line is the acknowledgement of the command (status 0 =
+        // accepted), not the end of the upgrade: wait until the FUS reports
+        // that it is idle again (see `UpgradeMonitor`).
+        let start = Instant::now();
+        let mut monitor = UpgradeMonitor::new();
+        let mut lines = LineBuffer::default();
+        let mut last_line = Instant::now();
+        let mut last_progress_log = Instant::now();
+        let mut last_logged: Option<(Option<String>, u32, Option<u32>)> = None;
+
         loop {
-            let line = Self::read_line(&mut port, Some(Duration::from_secs(10)))?;
-            let result: OperatorResult = Self::parse_result(&line)?;
-
-            Self::send_log(
-                sender,
-                LogType::Info(format!(
-                    "[upgrade] status: {} ({})  |  error: {} ({})",
-                    result.status,
-                    upgrade_status_string(result.status),
-                    result.error.unwrap_or(0),
-                    operator_error_string(result.error.unwrap_or(0))
-                )),
-            )
-            .await;
-
-            if let Some(ref err) = result.error {
-                if *err != 0 {
-                    errors += &format!("{}\r\n", operator_error_string(*err));
-                }
+            if let Some(UpgradeProgress::Failed(e)) =
+                monitor.check_deadline(start.elapsed(), FUS_UPGRADE_TIMEOUT)
+            {
+                return Err(e);
             }
 
-            if result.status == 0 {
-                break;
+            let Some(line) = Self::poll_line(&mut port, &mut lines)? else {
+                if last_line.elapsed() >= FUS_UPGRADE_SILENCE {
+                    if !monitor.operator_restarted() {
+                        Self::send_log(
+                            sender,
+                            LogType::Info(
+                                "[upgrade] the operator went silent (the FUS resets the board \
+                                 while it works): asking the FUS state with STATUS. Do not unplug \
+                                 the board."
+                                    .into(),
+                            ),
+                        )
+                        .await;
+                    }
+                    monitor.on_operator_silent();
+                    lines.clear();
+                    port.write_all(STATUS_CMD)
+                        .map_err(|e| format!("Failed to write serial. Error: {e}"))?;
+                    port.flush()
+                        .map_err(|e| format!("Failed to flush serial. Error: {e}"))?;
+                    last_line = Instant::now();
+                }
+                Timer::after(Duration::from_millis(50)).await;
+                continue;
+            };
+            last_line = Instant::now();
+
+            if line.trim().is_empty() {
+                continue;
+            }
+
+            // A line cut by a reset of the board is not JSON: skip it, the
+            // next state (or STATUS answer) will tell.
+            let Ok(result) = Self::parse_result::<OperatorResult>(&line) else {
+                Self::send_log(
+                    sender,
+                    LogType::Warning(format!("[upgrade] unreadable line ignored: {line}")),
+                )
+                .await;
+                continue;
+            };
+
+            let key = (result.command.clone(), result.status, result.error);
+            if last_logged.as_ref() != Some(&key)
+                || last_progress_log.elapsed() >= FUS_UPGRADE_PROGRESS_LOG
+            {
+                Self::send_log(
+                    sender,
+                    LogType::Info(format!(
+                        "[upgrade] {} {}s  |  status: {} ({})  |  error: {} ({})",
+                        result.command.as_deref().unwrap_or("?"),
+                        start.elapsed().as_secs(),
+                        result.status,
+                        upgrade_status_string(result.status),
+                        result.error.unwrap_or(0),
+                        operator_error_string(result.error.unwrap_or(0))
+                    )),
+                )
+                .await;
+                last_logged = Some(key);
+                last_progress_log = Instant::now();
+            }
+
+            match monitor.on_result(&result) {
+                UpgradeProgress::Waiting => {}
+                UpgradeProgress::Done => return Ok(()),
+                UpgradeProgress::Failed(e) => return Err(e),
             }
         }
+    }
 
-        if errors.len() == 0 {
-            Ok(())
-        } else {
-            Err(errors)
+    /// Reads what the serial port has without blocking for more than the
+    /// port timeout. Returns a line once it is complete; a partial line
+    /// stays in `lines` for the next call.
+    fn poll_line(
+        port: &mut Box<dyn SerialPort>,
+        lines: &mut LineBuffer,
+    ) -> Result<Option<String>, String> {
+        let mut buf = [0u8];
+        loop {
+            match port.read(&mut buf) {
+                Ok(0) => return Ok(None),
+                Ok(_) => {
+                    if let Some(line) = lines.push(buf[0]) {
+                        return Ok(Some(line));
+                    }
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::TimedOut
+                            | io::ErrorKind::WouldBlock
+                            | io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    return Ok(None)
+                }
+                Err(e) => return Err(format!("Failed to read data. Error: {e}")),
+            }
         }
     }
 }
