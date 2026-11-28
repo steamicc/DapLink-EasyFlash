@@ -28,12 +28,10 @@ use serialport::{SerialPort, SerialPortType};
 
 use crate::{
     dirs,
+    fus_upgrade::{poll_serial_line, run_upgrade, UpgradeGoal, UpgradeIo},
     log_entries::{LogEntries, LogType},
     open_ocd_task,
-    operator_tool::{
-        operator_error_string, stack_check, upgrade_status_string, LineBuffer, OperatorResult,
-        OperatorVersionResult, StackCheck, UpgradeMonitor, UpgradeProgress,
-    },
+    operator_tool::{LineBuffer, OperatorVersionResult},
     stackfile_config::{
         expected_stack_version, fus_action, fus_config, fus_recheck, fus_version_string,
         wireless_stack_config, FusAction, FusRecheck, WirelessStackFile, BUNDLED_FUS_VERSION,
@@ -47,7 +45,6 @@ use super::{
 
 const DELETE_CMD: &[u8] = "DELETE\n".as_bytes();
 const STATUS_CMD: &[u8] = "STATUS\n".as_bytes();
-const UPGRADE_CMD: &[u8] = "UPGRADE\n".as_bytes();
 const VERSION_CMD: &[u8] = "VERSION\n".as_bytes();
 
 /// Spawn a background task that produces `TabWsMessage`s. Wraps the
@@ -81,22 +78,11 @@ pub struct SerialPortInfo {
 
 const MAX_FUS_UPGRADE_ATTEMPTS: u32 = 3;
 
-/// Longest wait for the FUS to finish an UPGRADE (wireless stack install or
-/// FUS upgrade), from the moment the command is sent.
-const FUS_UPGRADE_TIMEOUT: Duration = Duration::from_secs(300);
-/// The operator prints a FUS state every 100 ms during an UPGRADE. After
-/// this much silence it has been restarted by a reset of the FUS (or its
-/// loop has ended), and the state is asked with STATUS.
-const FUS_UPGRADE_SILENCE: Duration = Duration::from_secs(5);
-/// Interval between two "still in progress" lines in the log.
-const FUS_UPGRADE_PROGRESS_LOG: Duration = Duration::from_secs(15);
 /// How long VERSION is read again, after the FUS is idle, until it reports
 /// the new FUS or wireless stack (its table is refreshed when CPU2 boots).
 const VERSION_RECHECK_WINDOW: Duration = Duration::from_secs(30);
 /// Pause between two VERSION reads in that window.
 const VERSION_RECHECK_INTERVAL: Duration = Duration::from_secs(2);
-/// Most bytes read by one `poll_line` call.
-const POLL_LINE_MAX_BYTES: usize = 512;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct TabWirelessStack {
@@ -458,7 +444,7 @@ impl TabWirelessStack {
             }
 
             Self::send_log(&mut o, LogType::Info("Send UPGRADE command".into())).await;
-            match Self::fus_upgrade_cmd(&serial, &mut o).await {
+            match Self::fus_upgrade_cmd(&serial, &mut o, UpgradeGoal::Fus).await {
                 Ok(_) => Self::send_step(&mut o, FwStep::StepUpgradeFUS).await,
                 Err(e) => Self::error_handle(&mut o, e).await,
             }
@@ -564,13 +550,8 @@ impl TabWirelessStack {
             };
 
             Self::send_log(&mut o, LogType::Info("Send UPGRADE command".into())).await;
-            if let Err(e) = Self::fus_upgrade_cmd(&serial, &mut o).await {
-                Self::error_handle(&mut o, e).await;
-                return;
-            }
-
-            // The FUS is idle again: check that it reports the stack.
-            match Self::verify_installed_stack(&serial, expected, &mut o).await {
+            // Succeeds once VERSION shows the expected stack running.
+            match Self::fus_upgrade_cmd(&serial, &mut o, UpgradeGoal::Stack { expected }).await {
                 Ok(version) => {
                     Self::send_log(
                         &mut o,
@@ -835,182 +816,25 @@ impl TabWirelessStack {
         Ok(())
     }
 
+    /// Sends UPGRADE and follows it without ever sending STATUS (see
+    /// `fus_upgrade`).
     async fn fus_upgrade_cmd(
         port_info: &SerialPortInfo,
         sender: &mut Sender<TabWsMessage>,
-    ) -> Result<(), String> {
-        let mut port = match Self::open_port(&port_info.port) {
-            Ok(port) => port,
-            Err(e) => {
-                return Err(format!("Failed to open serial port. Error: {e}"));
-            }
-        };
+        goal: UpgradeGoal,
+    ) -> Result<String, String> {
+        let port = Self::open_port(&port_info.port)
+            .map_err(|e| format!("Failed to open serial port. Error: {e}"))?;
 
         Timer::after(Duration::from_secs(5)).await;
 
-        port.write_all(UPGRADE_CMD)
-            .map_err(|e| format!("Failed to write serial. Error: {e}"))?;
-        port.flush()
-            .map_err(|e| format!("Failed to flush serial. Error: {e}"))?;
-
-        // The first line is the acknowledgement of the command (status 0 =
-        // accepted), not the end of the upgrade: wait until the FUS reports
-        // that it is idle again (see `UpgradeMonitor`).
-        let start = Instant::now();
-        let mut monitor = UpgradeMonitor::new();
-        let mut lines = LineBuffer::default();
-        let mut last_line = Instant::now();
-        let mut last_progress_log = Instant::now();
-        let mut last_logged: Option<(Option<String>, u32, Option<u32>)> = None;
-
-        loop {
-            if let Some(UpgradeProgress::Failed(e)) =
-                monitor.check_deadline(start.elapsed(), FUS_UPGRADE_TIMEOUT)
-            {
-                return Err(e);
-            }
-
-            let Some(line) = Self::poll_line(&mut port, &mut lines)? else {
-                if last_line.elapsed() >= FUS_UPGRADE_SILENCE {
-                    if !monitor.operator_restarted() {
-                        Self::send_log(
-                            sender,
-                            LogType::Info(
-                                "[upgrade] the operator went silent (the FUS resets the board \
-                                 while it works): asking the FUS state with STATUS. Do not unplug \
-                                 the board."
-                                    .into(),
-                            ),
-                        )
-                        .await;
-                    }
-                    monitor.on_operator_silent();
-                    lines.clear();
-                    port.write_all(STATUS_CMD)
-                        .map_err(|e| format!("Failed to write serial. Error: {e}"))?;
-                    port.flush()
-                        .map_err(|e| format!("Failed to flush serial. Error: {e}"))?;
-                    last_line = Instant::now();
-                }
-                Timer::after(Duration::from_millis(50)).await;
-                continue;
-            };
-            last_line = Instant::now();
-
-            if line.trim().is_empty() {
-                continue;
-            }
-
-            // A line cut by a reset of the board is not JSON: skip it, the
-            // next state (or STATUS answer) will tell.
-            let Ok(result) = Self::parse_result::<OperatorResult>(&line) else {
-                Self::send_log(
-                    sender,
-                    LogType::Warning(format!("[upgrade] unreadable line ignored: {line}")),
-                )
-                .await;
-                continue;
-            };
-
-            let key = (result.command.clone(), result.status, result.error);
-            if last_logged.as_ref() != Some(&key)
-                || last_progress_log.elapsed() >= FUS_UPGRADE_PROGRESS_LOG
-            {
-                Self::send_log(
-                    sender,
-                    LogType::Info(format!(
-                        "[upgrade] {} {}s  |  status: {} ({})  |  error: {} ({})",
-                        result.command.as_deref().unwrap_or("?"),
-                        start.elapsed().as_secs(),
-                        result.status,
-                        upgrade_status_string(result.status),
-                        result.error.unwrap_or(0),
-                        operator_error_string(result.error.unwrap_or(0))
-                    )),
-                )
-                .await;
-                last_logged = Some(key);
-                last_progress_log = Instant::now();
-            }
-
-            match monitor.on_result(&result) {
-                UpgradeProgress::Waiting => {}
-                UpgradeProgress::Done => {
-                    Self::send_log(
-                        sender,
-                        LogType::Info(format!(
-                            "[upgrade] FUS idle again after {} s (ONGOING state observed: {}).",
-                            start.elapsed().as_secs(),
-                            if monitor.saw_ongoing() { "yes" } else { "no" }
-                        )),
-                    )
-                    .await;
-                    for error in monitor.unconfirmed_errors() {
-                        Self::send_log(
-                            sender,
-                            LogType::Warning(format!(
-                                "[upgrade] error read once and not confirmed: {}",
-                                operator_error_string(*error)
-                            )),
-                        )
-                        .await;
-                    }
-                    return Ok(());
-                }
-                UpgradeProgress::Failed(e) => return Err(e),
-            }
-        }
-    }
-
-    /// Sends VERSION after a wireless stack install until the FUS reports
-    /// the expected stack. The FUS refreshes its information table when
-    /// CPU2 boots, so right after the install it can still show 0 or the
-    /// old stack: keep reading for `VERSION_RECHECK_WINDOW` (see
-    /// `stack_check`).
-    async fn verify_installed_stack(
-        port_info: &SerialPortInfo,
-        expected: (u32, u32),
-        sender: &mut Sender<TabWsMessage>,
-    ) -> Result<String, String> {
-        let mut port = Self::open_port(&port_info.port)
-            .map_err(|e| format!("Failed to open serial port. Error: {e}"))?;
-        let mut lines = LineBuffer::default();
-        let start = Instant::now();
-        let mut last: Option<OperatorVersionResult> = None;
-
-        loop {
-            if let Some(version) = Self::read_version(&mut port, &mut lines).await? {
-                let changed = last.as_ref().is_none_or(|l| {
-                    l.ws_version != version.ws_version
-                        || l.copro_fw_version != version.copro_fw_version
-                });
-                if changed {
-                    Self::send_log(
-                        sender,
-                        LogType::Info(format!(
-                            "[version] {}s  |  FUS v{}, wireless stack 0x{:08X} ({})",
-                            start.elapsed().as_secs(),
-                            fus_version_string(version.fus_version),
-                            version.ws_version,
-                            version.copro_fw_version
-                        )),
-                    )
-                    .await;
-                }
-                last = Some(version);
-            }
-
-            let reply = last
-                .as_ref()
-                .map(|v| (v.ws_version, v.copro_fw_version.as_str()));
-            match stack_check(reply, expected, start.elapsed(), VERSION_RECHECK_WINDOW) {
-                StackCheck::Confirmed(version) => return Ok(version),
-                StackCheck::Failed(e) => return Err(e),
-                StackCheck::KeepWaiting => {
-                    Timer::after(VERSION_RECHECK_INTERVAL).await;
-                }
-            }
-        }
+        let mut io = SerialUpgradeIo {
+            port,
+            lines: LineBuffer::default(),
+            start: Instant::now(),
+            sender,
+        };
+        run_upgrade(&mut io, goal).await
     }
 
     /// Sends VERSION once and waits up to 3 s for its answer. Answers to
@@ -1027,7 +851,7 @@ impl TabWirelessStack {
 
         let sent = Instant::now();
         while sent.elapsed() < Duration::from_secs(3) {
-            let Some(line) = Self::poll_line(port, lines)? else {
+            let Some(line) = poll_serial_line(port, lines)? else {
                 Timer::after(Duration::from_millis(50)).await;
                 continue;
             };
@@ -1037,39 +861,40 @@ impl TabWirelessStack {
         }
         Ok(None)
     }
+}
 
-    /// Reads what the serial port has without blocking for more than the
-    /// port timeout. Returns a line once it is complete; a partial line
-    /// stays in `lines` for the next call.
-    fn poll_line(
-        port: &mut Box<dyn SerialPort>,
-        lines: &mut LineBuffer,
-    ) -> Result<Option<String>, String> {
-        // Bounded, so that the caller checks its timeout even if the port
-        // keeps sending bytes without a newline.
-        let mut buf = [0u8];
-        for _ in 0..POLL_LINE_MAX_BYTES {
-            match port.read(&mut buf) {
-                Ok(0) => return Ok(None),
-                Ok(_) => {
-                    if let Some(line) = lines.push(buf[0]) {
-                        return Ok(Some(line));
-                    }
-                }
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::TimedOut
-                            | io::ErrorKind::WouldBlock
-                            | io::ErrorKind::Interrupted
-                    ) =>
-                {
-                    return Ok(None)
-                }
-                Err(e) => return Err(format!("Failed to read data. Error: {e}")),
-            }
-        }
-        Ok(None)
+/// The serial port and the log of the tab, for `run_upgrade`.
+struct SerialUpgradeIo<'a> {
+    port: Box<dyn SerialPort>,
+    lines: LineBuffer,
+    start: Instant,
+    sender: &'a mut Sender<TabWsMessage>,
+}
+
+impl UpgradeIo for SerialUpgradeIo<'_> {
+    fn send(&mut self, cmd: &[u8]) -> Result<(), String> {
+        self.port
+            .write_all(cmd)
+            .map_err(|e| format!("Failed to write serial. Error: {e}"))?;
+        self.port
+            .flush()
+            .map_err(|e| format!("Failed to flush serial. Error: {e}"))
+    }
+
+    fn poll_line(&mut self) -> Result<Option<String>, String> {
+        poll_serial_line(&mut self.port, &mut self.lines)
+    }
+
+    fn elapsed(&self) -> Duration {
+        self.start.elapsed()
+    }
+
+    async fn sleep(&mut self, duration: Duration) {
+        Timer::after(duration).await;
+    }
+
+    async fn log(&mut self, entry: LogType) {
+        let _ = self.sender.send(TabWsMessage::LogMessage(entry)).await;
     }
 }
 

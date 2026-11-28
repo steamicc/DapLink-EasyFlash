@@ -7,6 +7,7 @@ use ui::main_window::MainWindow;
 
 mod dirs;
 mod disk_tool;
+mod fus_upgrade;
 mod log_entries;
 mod open_ocd_task;
 mod operator_tool;
