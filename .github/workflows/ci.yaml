@@ -41,6 +41,11 @@ jobs:
       - name: Build
         run: cargo build --release --locked
 
+      # In the required Build job so that a failing test blocks the merge.
+      # --release reuses the dependencies compiled by the step above.
+      - name: Test
+        run: cargo test --release --locked
+
   build_windows:
     name: "Build (windows-gnu)"
     runs-on: ubuntu-24.04
