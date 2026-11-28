@@ -4,7 +4,7 @@ use std::{
     future::Future,
     io::{self, Write},
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use async_io::Timer;
@@ -28,12 +28,14 @@ use serialport::{SerialPort, SerialPortType};
 
 use crate::{
     dirs,
+    fus_upgrade::{poll_serial_line, run_upgrade, UpgradeGoal, UpgradeIo},
     log_entries::{LogEntries, LogType},
     open_ocd_task,
-    operator_tool::{
-        operator_error_string, upgrade_status_string, OperatorResult, OperatorVersionResult,
+    operator_tool::{LineBuffer, OperatorVersionResult},
+    stackfile_config::{
+        expected_stack_version, fus_action, fus_config, fus_recheck, fus_version_string,
+        wireless_stack_config, FusAction, FusRecheck, WirelessStackFile, BUNDLED_FUS_VERSION,
     },
-    stackfile_config::{fus_config, wireless_stack_config, FusFile, WirelessStackFile},
 };
 
 use super::{
@@ -43,7 +45,6 @@ use super::{
 
 const DELETE_CMD: &[u8] = "DELETE\n".as_bytes();
 const STATUS_CMD: &[u8] = "STATUS\n".as_bytes();
-const UPGRADE_CMD: &[u8] = "UPGRADE\n".as_bytes();
 const VERSION_CMD: &[u8] = "VERSION\n".as_bytes();
 
 /// Spawn a background task that produces `TabWsMessage`s. Wraps the
@@ -77,6 +78,12 @@ pub struct SerialPortInfo {
 
 const MAX_FUS_UPGRADE_ATTEMPTS: u32 = 3;
 
+/// How long VERSION is read again, after the FUS is idle, until it reports
+/// the new FUS or wireless stack (its table is refreshed when CPU2 boots).
+const VERSION_RECHECK_WINDOW: Duration = Duration::from_secs(30);
+/// Pause between two VERSION reads in that window.
+const VERSION_RECHECK_INTERVAL: Duration = Duration::from_secs(2);
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct TabWirelessStack {
     fw_selected: WirelessStackFile,
@@ -92,7 +99,7 @@ pub struct TabWirelessStack {
     fus_upgrade_attempts: u32,
 }
 
-const ALL_STACK: [WirelessStackFile; 21] = [
+pub(crate) const ALL_STACK: [WirelessStackFile; 21] = [
     WirelessStackFile::BleHciAdvScan,
     WirelessStackFile::BleHciExt,
     WirelessStackFile::BleHci,
@@ -277,6 +284,7 @@ impl TabWirelessStack {
         self.log.push(LogType::Info("FUS update".to_string()));
 
         let serial = self.serial_selected.as_ref().unwrap().clone();
+        let after_fus_upgrade = self.fus_upgrade_attempts > 0;
         message_runner!(async move |mut o| {
             Timer::after(Duration::from_secs(1)).await;
 
@@ -294,49 +302,89 @@ impl TabWirelessStack {
                 return;
             }
 
-            let line = match Self::send_and_read_serial(&mut port, VERSION_CMD, None, None).await {
-                Ok(s) => s,
-                Err(e) => {
-                    Self::error_handle(&mut o, e).await;
-                    return;
-                }
-            };
-            let version = match Self::parse_result::<OperatorVersionResult>(&line) {
-                Ok(obj) => obj,
-                Err(e) => {
-                    Self::error_handle(&mut o, e).await;
-                    return;
-                }
-            };
-
-            let major = (version.fus_version & 0xFF000000) >> 24;
-            let minor = (version.fus_version & 0x00FF0000) >> 16;
-
-            let mut fus: Option<&str> = None;
-
-            if major == 0x00 {
-                fus = Some(fus_config(FusFile::FusFor0_5_3));
-            } else if major == 0x01 && minor < 0x02 {
-                fus = Some(fus_config(FusFile::Fus1_2_0));
-            } else if major == 0x01 && minor == 0x02 {
-                Self::send_log(&mut o, LogType::Info("FUS is up to date".to_string())).await;
-            } else if major == 0x02 {
-                Self::send_log(
-                    &mut o,
-                    LogType::Warning(
-                        "FUS is ahead ! Let's give it a try. But it could fail...".to_string(),
-                    ),
-                )
-                .await;
+            // Right after a FUS upgrade, the table can still show the old
+            // FUS for a while: read VERSION again before flashing the FUS
+            // once more (see `fus_recheck`).
+            let window = if after_fus_upgrade {
+                VERSION_RECHECK_WINDOW
             } else {
-                Self::send_log(
-                    &mut o,
-                    LogType::Error("Unknown FUS version. Abort.".to_string()),
-                )
-                .await;
+                Duration::ZERO
+            };
+            let start = Instant::now();
+            let mut lines = LineBuffer::default();
+            let mut waiting_logged = false;
+            let version = loop {
+                let reply = match Self::read_version(&mut port, &mut lines).await {
+                    Ok(reply) => reply,
+                    Err(e) => {
+                        Self::error_handle(&mut o, e).await;
+                        return;
+                    }
+                };
+                match reply {
+                    Some(v)
+                        if fus_recheck(
+                            v.fus_version,
+                            after_fus_upgrade,
+                            start.elapsed(),
+                            window,
+                        ) == FusRecheck::Decide =>
+                    {
+                        break v
+                    }
+                    Some(v) => {
+                        if !waiting_logged {
+                            Self::send_log(
+                                &mut o,
+                                LogType::Info(format!(
+                                    "FUS reports v{} right after its upgrade: reading VERSION \
+                                     again for up to {} s while the FUS refreshes its table.",
+                                    fus_version_string(v.fus_version),
+                                    window.as_secs()
+                                )),
+                            )
+                            .await;
+                            waiting_logged = true;
+                        }
+                    }
+                    None if start.elapsed() >= window => {
+                        Self::error_handle(&mut o, "No answer to VERSION.".into()).await;
+                        return;
+                    }
+                    None => {}
+                }
+                Timer::after(VERSION_RECHECK_INTERVAL).await;
+            };
+
+            let fus_version = fus_version_string(version.fus_version);
+            let action = fus_action(version.fus_version);
+
+            if let Some(message) = action.abort_message(version.fus_version) {
+                Self::send_log(&mut o, LogType::Error(message)).await;
                 Self::send_step(&mut o, FwStep::Ready).await;
                 return;
             }
+
+            let fus = match action {
+                FusAction::Upgrade(file) => {
+                    Self::send_log(
+                        &mut o,
+                        LogType::Info(format!(
+                            "FUS v{fus_version} must be upgraded (bundled FUS: v{BUNDLED_FUS_VERSION})."
+                        )),
+                    )
+                    .await;
+                    Some(fus_config(file))
+                }
+                _ => {
+                    Self::send_log(
+                        &mut o,
+                        LogType::Info(format!("FUS v{fus_version} is up to date")),
+                    )
+                    .await;
+                    None
+                }
+            };
 
             match fus {
                 Some(file) => Self::send_step(&mut o, FwStep::StepFlashFUS(file.to_string())).await,
@@ -396,7 +444,7 @@ impl TabWirelessStack {
             }
 
             Self::send_log(&mut o, LogType::Info("Send UPGRADE command".into())).await;
-            match Self::fus_upgrade_cmd(&serial, &mut o).await {
+            match Self::fus_upgrade_cmd(&serial, &mut o, UpgradeGoal::Fus).await {
                 Ok(_) => Self::send_step(&mut o, FwStep::StepUpgradeFUS).await,
                 Err(e) => Self::error_handle(&mut o, e).await,
             }
@@ -466,6 +514,7 @@ impl TabWirelessStack {
 
         let serial = self.serial_selected.as_ref().unwrap().clone();
         let fw = wireless_stack_config(self.fw_selected);
+        let expected = expected_stack_version(self.fw_selected);
         message_runner!(async move |mut o| {
             if let Err(e) = Self::prepare_merged_hex(fw) {
                 Self::error_handle(&mut o, e).await;
@@ -501,11 +550,12 @@ impl TabWirelessStack {
             };
 
             Self::send_log(&mut o, LogType::Info("Send UPGRADE command".into())).await;
-            match Self::fus_upgrade_cmd(&serial, &mut o).await {
-                Ok(_) => {
+            // Succeeds once VERSION shows the expected stack running.
+            match Self::fus_upgrade_cmd(&serial, &mut o, UpgradeGoal::Stack { expected }).await {
+                Ok(version) => {
                     Self::send_log(
                         &mut o,
-                        LogType::Info("Wireless stack is now flashed !".into()),
+                        LogType::Info(format!("Wireless stack v{version} is now flashed !")),
                     )
                     .await;
                     Self::send_step(&mut o, FwStep::Ready).await;
@@ -766,57 +816,85 @@ impl TabWirelessStack {
         Ok(())
     }
 
+    /// Sends UPGRADE and follows it without ever sending STATUS (see
+    /// `fus_upgrade`).
     async fn fus_upgrade_cmd(
         port_info: &SerialPortInfo,
         sender: &mut Sender<TabWsMessage>,
-    ) -> Result<(), String> {
-        let mut port = match Self::open_port(&port_info.port) {
-            Ok(port) => port,
-            Err(e) => {
-                return Err(format!("Failed to open serial port. Error: {e}"));
-            }
-        };
+        goal: UpgradeGoal,
+    ) -> Result<String, String> {
+        let port = Self::open_port(&port_info.port)
+            .map_err(|e| format!("Failed to open serial port. Error: {e}"))?;
 
         Timer::after(Duration::from_secs(5)).await;
 
-        port.write(UPGRADE_CMD)
+        let mut io = SerialUpgradeIo {
+            port,
+            lines: LineBuffer::default(),
+            start: Instant::now(),
+            sender,
+        };
+        run_upgrade(&mut io, goal).await
+    }
+
+    /// Sends VERSION once and waits up to 3 s for its answer. Answers to
+    /// earlier STATUS commands may still be queued: lines that are not a
+    /// VERSION answer are skipped. `None` when no answer came.
+    async fn read_version(
+        port: &mut Box<dyn SerialPort>,
+        lines: &mut LineBuffer,
+    ) -> Result<Option<OperatorVersionResult>, String> {
+        port.write_all(VERSION_CMD)
             .map_err(|e| format!("Failed to write serial. Error: {e}"))?;
         port.flush()
             .map_err(|e| format!("Failed to flush serial. Error: {e}"))?;
 
-        let mut errors = String::new();
-        loop {
-            let line = Self::read_line(&mut port, Some(Duration::from_secs(10)))?;
-            let result: OperatorResult = Self::parse_result(&line)?;
-
-            Self::send_log(
-                sender,
-                LogType::Info(format!(
-                    "[upgrade] status: {} ({})  |  error: {} ({})",
-                    result.status,
-                    upgrade_status_string(result.status),
-                    result.error.unwrap_or(0),
-                    operator_error_string(result.error.unwrap_or(0))
-                )),
-            )
-            .await;
-
-            if let Some(ref err) = result.error {
-                if *err != 0 {
-                    errors += &format!("{}\r\n", operator_error_string(*err));
-                }
-            }
-
-            if result.status == 0 {
-                break;
+        let sent = Instant::now();
+        while sent.elapsed() < Duration::from_secs(3) {
+            let Some(line) = poll_serial_line(port, lines)? else {
+                Timer::after(Duration::from_millis(50)).await;
+                continue;
+            };
+            if let Ok(version) = Self::parse_result::<OperatorVersionResult>(&line) {
+                return Ok(Some(version));
             }
         }
+        Ok(None)
+    }
+}
 
-        if errors.len() == 0 {
-            Ok(())
-        } else {
-            Err(errors)
-        }
+/// The serial port and the log of the tab, for `run_upgrade`.
+struct SerialUpgradeIo<'a> {
+    port: Box<dyn SerialPort>,
+    lines: LineBuffer,
+    start: Instant,
+    sender: &'a mut Sender<TabWsMessage>,
+}
+
+impl UpgradeIo for SerialUpgradeIo<'_> {
+    fn send(&mut self, cmd: &[u8]) -> Result<(), String> {
+        self.port
+            .write_all(cmd)
+            .map_err(|e| format!("Failed to write serial. Error: {e}"))?;
+        self.port
+            .flush()
+            .map_err(|e| format!("Failed to flush serial. Error: {e}"))
+    }
+
+    fn poll_line(&mut self) -> Result<Option<String>, String> {
+        poll_serial_line(&mut self.port, &mut self.lines)
+    }
+
+    fn elapsed(&self) -> Duration {
+        self.start.elapsed()
+    }
+
+    async fn sleep(&mut self, duration: Duration) {
+        Timer::after(duration).await;
+    }
+
+    async fn log(&mut self, entry: LogType) {
+        let _ = self.sender.send(TabWsMessage::LogMessage(entry)).await;
     }
 }
 
