@@ -22,6 +22,7 @@
     - [`test-l475.bin`](#test-l475bin)
     - [`test-wb55.bin`](#test-wb55bin)
   - [Descriptif détaillé des stacks](#descriptif-détaillé-des-stacks)
+  - [Licence](#licence)
 
 
 ## Introduction
@@ -150,3 +151,10 @@ Alterne les pins `PC10` et `PC12`.  (La vidéo est le résultat sur la STeaMi).
 | BLE Zigbee RFD static | *   Static Concurrent Mode BLE Zigbee RFD.<br>*   Supports Full BLE Stack and Zigbee RFD(Reduced Function Device) Compliant Platform ready.<br>*   Optimized for Power consumption.<br>*   BT SIG Certification listing : [Declaration ID D042164 / QDID 160724](https://launchstudio.bluetooth.com/ListingDetails/120676) | ✅   | ✅   | ✅   | ❌   |
 | BLE Zigbee FFD dynamic | *   Dynamic Concurrent Mode BLE Zigbee FFD.<br>*   Supports Full BLE Stack and Zigbee FFD(Full Function Device) Compliant Platform ready.<br>*   BT SIG Certification listing : [Declaration ID D042164 / QDID 160724](https://launchstudio.bluetooth.com/ListingDetails/120676) | ✅   | ✅   | ✅   | ❌   |
 | BLE Zigbee RFD dynamic | *   Dynamic Concurrent Mode BLE Zigbee RFD.<br>*   Supports Full BLE Stack and Zigbee RFD(Reduced Function Device) Compliant Platform ready.<br>*   Optimized for Power consumption.<br>*   BT SIG Certification listing : [Declaration ID D042164 / QDID 160724](https://launchstudio.bluetooth.com/ListingDetails/120676) | ✅   | ✅   | ✅   | ❌   |
+
+## Licence
+EasyFlash est distribué sous la [licence publique générale GNU v3 ou ultérieure](LICENSE) (`GPL-3.0-or-later`), comme les bibliothèques STeaMi. Elle couvre les fichiers de ce dépôt, sauf :
+
+- [`fus-operator/`](fus-operator/) : les sources de l'`operator` restent sous licence MIT ([`fus-operator/LICENSE`](fus-operator/LICENSE)). Son [README](fus-operator/README.md#license) (en anglais) donne les licences du code compilé dans `wireless_stack/wb55_operator.hex` et `wireless_stack/wb55_operator_no_end.hex`, dont du code de STMicroelectronics sous licence SLA0044.
+- Les binaires de STMicroelectronics de [`wireless_stack/`](wireless_stack/) (le FUS et les stacks sans fil, `stm32wb5xxG_*.hex`) : ils gardent leur licence d'origine. Ils viennent des binaires du coprocesseur de [STM32CubeWB](https://github.com/STMicroelectronics/STM32CubeWB) (`Projects/STM32WB_Copro_Wireless_Binaries/STM32WB5x/`), dont le [`LICENSE.md`](https://github.com/STMicroelectronics/STM32CubeWB/blob/master/Projects/STM32WB_Copro_Wireless_Binaries/STM32WB5x/LICENSE.md) applique la licence SLA0044 de STMicroelectronics.
+- Les programmes de test précompilés de [`test bin/`](test%20bin/) : leurs sources ne sont pas dans ce dépôt et leur licence reste à confirmer.

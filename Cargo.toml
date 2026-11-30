@@ -2,6 +2,7 @@
 name = "easy_flash_daplink"
 version = "1.4.1"
 edition = "2021"
+license = "GPL-3.0-or-later"
 # Pinned to the highest MSRV among our direct deps (iced, iced_aw and sysinfo).
 rust-version = "1.88"
 
