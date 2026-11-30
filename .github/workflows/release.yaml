@@ -52,6 +52,10 @@ jobs:
           cp easy_flash_daplink linux/
           cp -r configs linux/
           cp -r wireless_stack linux/
+          cp LICENSE THIRD-PARTY-NOTICES.txt linux/
+          mkdir -p linux/licenses/fus-operator linux/licenses/xpack-openocd
+          cp fus-operator/LICENSE linux/licenses/fus-operator/
+          cp -r xpack-openocd-0.12.0-4/distro-info/licenses/. linux/licenses/xpack-openocd/
           mv xpack-openocd-0.12.0-4/bin/* linux/
           mv xpack-openocd-0.12.0-4/openocd/scripts/ linux/
           7z a linux.zip linux/*
@@ -98,6 +102,10 @@ jobs:
           cp easy_flash_daplink.exe windows/
           cp -r configs windows/
           cp -r wireless_stack windows/
+          cp LICENSE THIRD-PARTY-NOTICES.txt windows/
+          mkdir -p windows/licenses/fus-operator windows/licenses/xpack-openocd
+          cp fus-operator/LICENSE windows/licenses/fus-operator/
+          cp -r xpack-openocd-0.12.0-4/distro-info/licenses/. windows/licenses/xpack-openocd/
           mv xpack-openocd-0.12.0-4/bin/* windows/
           mv xpack-openocd-0.12.0-4/openocd/scripts/ windows/
           7z a windows.zip windows/*

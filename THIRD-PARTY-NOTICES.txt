@@ -1,0 +1,32 @@
+DapLink-EasyFlash: third-party notices
+======================================
+
+EasyFlash (the easy_flash_daplink executable and the files of configs/) is
+licensed under the GNU General Public License v3.0 or later
+(GPL-3.0-or-later): see LICENSE.
+Source code: https://github.com/steamicc/DapLink-EasyFlash
+
+The release archives also contain files under other licenses.
+
+FUS operator
+  Files:   wireless_stack/wb55_operator.hex
+           wireless_stack/wb55_operator_no_end.hex
+  License: its sources (fus-operator/ in the repository) are under the MIT
+           license: see licenses/fus-operator/LICENSE.
+           The hex files also contain code compiled from the CODAL libraries
+           (MIT, BSD 3-Clause) and STMicroelectronics code under the
+           SLA0044 license. Details:
+           https://github.com/steamicc/DapLink-EasyFlash/blob/main/fus-operator/README.md#license
+
+STMicroelectronics FUS and wireless stacks
+  Files:   wireless_stack/stm32wb5xxG_*.hex
+  License: STMicroelectronics SLA0044. They come from the STM32WB
+           coprocessor binaries of STM32CubeWB:
+           https://github.com/STMicroelectronics/STM32CubeWB/blob/master/Projects/STM32WB_Copro_Wireless_Binaries/STM32WB5x/LICENSE.md
+
+xPack OpenOCD
+  Files:   openocd (Linux) or openocd.exe and its DLLs (Windows), scripts/
+  License: OpenOCD is under the GNU General Public License v2.0 or later;
+           the licenses of OpenOCD and of the libraries it uses are in
+           licenses/xpack-openocd/.
+  Source:  https://github.com/xpack-dev-tools/openocd-xpack
