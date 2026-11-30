@@ -18,8 +18,10 @@ If you discover a security vulnerability in this project, please report it respo
 
 **Do not open a public issue.**
 
-Instead, contact the maintainers by email at
-[sebastien.nedjar@univ-amu.fr](mailto:sebastien.nedjar@univ-amu.fr).
+Instead, use one of the following methods:
+
+1. **GitHub Security Advisories** (preferred): use the [Report a vulnerability](https://github.com/steamicc/DapLink-EasyFlash/security/advisories/new) button on the Security tab of this repository.
+2. **Email**: contact the maintainers at [sebastien.nedjar@univ-amu.fr](mailto:sebastien.nedjar@univ-amu.fr).
 
 Please include:
 
