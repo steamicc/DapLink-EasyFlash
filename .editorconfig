@@ -1,0 +1,47 @@
+# EditorConfig: https://editorconfig.org
+# Mirrors the style already used in this repository. rustfmt keeps the
+# last word on Rust sources.
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+# rustfmt defaults: 4 spaces, max_width 100.
+[*.rs]
+indent_style = space
+indent_size = 4
+max_line_length = 100
+
+[*.{c,cpp,h}]
+indent_style = space
+indent_size = 4
+
+[CMakeLists.txt]
+indent_style = space
+indent_size = 4
+
+[*.{json,yml,yaml,sh}]
+indent_style = space
+indent_size = 2
+
+# The FUS operator target descriptions: target-locked.json uses 4 spaces,
+# target.json mixes 2 and 4.
+[fus-operator/target-locked.json]
+indent_size = 4
+
+[fus-operator/target.json]
+indent_size = unset
+
+[*.md]
+trim_trailing_whitespace = false
+
+# Intel HEX images are data: never rewrite them. Two of them use CRLF
+# (wireless_stack/wb55_operator.hex, wireless_stack/wb55_operator_no_end.hex).
+[*.hex]
+charset = unset
+end_of_line = unset
+insert_final_newline = unset
+trim_trailing_whitespace = unset
