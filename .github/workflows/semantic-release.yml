@@ -25,21 +25,21 @@ jobs:
     steps:
       # No credentials left in .git/config: semantic-release pushes with the
       # App token it puts in its own push URL, nothing else gets a token.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
+          node-version: 22.23.5
           cache: npm
 
       # cargo refreshes Cargo.lock in the prepare step (scripts/set-version.sh).
       - name: Install Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: stable
+          toolchain: 1.100.1
 
       - run: npm ci
 
