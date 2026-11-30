@@ -1,0 +1,38 @@
+name: PR title
+
+# Pull requests are squash-merged: their title becomes the commit header that
+# semantic-release reads on main to decide the release (semantic-release.yml).
+# This check runs scripts/check-pr-title.sh on the title (rules in the
+# script), after its own tests. It is not a required check of the ruleset.
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-title:
+    name: PR title
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - name: Test the title check
+        run: bash scripts/test-check-pr-title.sh
+
+      # The title goes through the environment, never into the script text.
+      - name: Check the pull request title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: bash scripts/check-pr-title.sh "$PR_TITLE"
