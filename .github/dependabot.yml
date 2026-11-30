@@ -1,0 +1,47 @@
+# Dependabot: monthly version updates, one grouped pull request per
+# ecosystem, plus the security updates enabled in the repository settings.
+# Nothing is merged automatically: each pull request is reviewed by hand.
+#
+# Commit and title "chore(deps): bump ...": chore never releases
+# (.releaserc.json), and the title passes scripts/check-pr-title.sh.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      github-actions:
+        patterns: ["*"]
+    ignore:
+      # A major version of an action is moved by hand, one pull request per
+      # action.
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: cargo
+    # Cargo.toml and Cargo.lock of the application.
+    directory: "/"
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      cargo:
+        patterns: ["*"]
+
+  - package-ecosystem: npm
+    # package.json: semantic-release and its plugins (release tooling only).
+    directory: "/"
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      npm:
+        patterns: ["*"]
