@@ -46,18 +46,15 @@ jobs:
 
       - name: Create Linux archive /w XPack OpenOCD
         run: |
-          curl -LO https://github.com/xpack-dev-tools/openocd-xpack/releases/download/v0.12.0-4/xpack-openocd-0.12.0-4-linux-x64.tar.gz
-          tar xzf xpack-openocd-0.12.0-4-linux-x64.tar.gz
           mkdir linux
           cp easy_flash_daplink linux/
           cp -r configs linux/
           cp -r wireless_stack linux/
           cp LICENSE THIRD-PARTY-NOTICES.txt linux/
-          mkdir -p linux/licenses/fus-operator linux/licenses/xpack-openocd
+          mkdir -p linux/licenses/fus-operator
           cp fus-operator/LICENSE linux/licenses/fus-operator/
-          cp -r xpack-openocd-0.12.0-4/distro-info/licenses/. linux/licenses/xpack-openocd/
-          mv xpack-openocd-0.12.0-4/bin/* linux/
-          mv xpack-openocd-0.12.0-4/openocd/scripts/ linux/
+          # bin/openocd with its libraries in libexec/ (see the script).
+          scripts/bundle-openocd-linux.sh linux --check
           7z a linux.zip linux/*
         
       - name: Prepare artifacts

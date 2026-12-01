@@ -28,7 +28,7 @@ pub async fn unlock_target() -> Result<ProcessResult, String> {
     let script_folder: &Path = &dirs::get_configs_dir()?;
     let path_script = script_folder.join(UNLOCK_SCRIPT_FILENAME);
 
-    let mut command = Command::new("openocd");
+    let mut command = Command::new(dirs::openocd_program());
     command.args(&["-f", &format!("{}", path_script.to_str().unwrap())]);
 
     Ok(run_command_sender::<TabDaplinkMessage>(&mut command, None).await?)
@@ -38,7 +38,7 @@ pub async fn erase_target() -> Result<ProcessResult, String> {
     let script_folder: &Path = &dirs::get_configs_dir()?;
     let path_script = script_folder.join(ERASE_SCRIPT_FILENAME);
 
-    let mut command = Command::new("openocd");
+    let mut command = Command::new(dirs::openocd_program());
     command.args(&["-f", &format!("{}", path_script.to_str().unwrap())]);
 
     Ok(run_command_sender::<TabDaplinkMessage>(&mut command, None).await?)
@@ -62,7 +62,7 @@ pub async fn flash_target(bin_path: PathBuf) -> Result<ProcessResult, String> {
         .into_string()
         .map_err(|_| "Failed to convert tmp_dir to string.")?;
 
-    let mut command = Command::new("openocd");
+    let mut command = Command::new(dirs::openocd_program());
     command.args(&[
         "-s",
         &tmp_dir_string,
@@ -74,7 +74,7 @@ pub async fn flash_target(bin_path: PathBuf) -> Result<ProcessResult, String> {
 }
 
 pub fn is_installed() -> Result<bool, String> {
-    let child = Command::new("openocd")
+    let child = Command::new(dirs::openocd_program())
         .arg("--version")
         .output()
         .map_err(|e| e.to_string())?;
@@ -86,7 +86,7 @@ pub async fn flash_wb55(
     file: &str,
     sender: &mut Sender<TabWsMessage>,
 ) -> Result<ProcessResult, String> {
-    let mut command = Command::new("openocd");
+    let mut command = Command::new(dirs::openocd_program());
     command.args(&[
         "-f",
         WB55_CONFIG,

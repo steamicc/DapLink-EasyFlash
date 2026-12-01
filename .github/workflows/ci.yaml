@@ -48,6 +48,17 @@ jobs:
       - name: Test
         run: cargo test --release --locked
 
+  openocd_linux:
+    name: "OpenOCD bundle (Linux)"
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Same layout as the Linux release archive: the bundled OpenOCD must
+      # start with its own libraries, without any system package.
+      - name: Bundle and check xPack OpenOCD
+        run: scripts/bundle-openocd-linux.sh "$RUNNER_TEMP/linux" --check
+
   build_windows:
     name: "Build (windows-gnu)"
     runs-on: ubuntu-24.04
