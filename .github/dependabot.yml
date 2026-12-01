@@ -33,6 +33,12 @@ updates:
     groups:
       cargo:
         patterns: ["*"]
+    ignore:
+      # A major version often breaks its plugins, its API or its output and
+      # blocks the whole grouped pull request: it is moved by hand. Security
+      # updates are not affected.
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: npm
     # package.json: semantic-release and its plugins (release tooling only).
@@ -45,3 +51,9 @@ updates:
     groups:
       npm:
         patterns: ["*"]
+    ignore:
+      # A major version often breaks its plugins, its API or its output and
+      # blocks the whole grouped pull request: it is moved by hand. Security
+      # updates are not affected.
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
