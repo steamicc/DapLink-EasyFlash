@@ -1,6 +1,6 @@
 [package]
 name = "easy_flash_daplink"
-version = "1.4.1"
+version = "1.4.2"
 edition = "2021"
 license = "GPL-3.0-or-later"
 # Pinned to the highest MSRV among our direct deps (sysinfo 0.40 needs 1.95).
