@@ -127,3 +127,35 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release edit "${{ github.ref_name }}" --repo "${{ github.repository }}" --draft=false
+
+      # Only reached once the release is published (never for a draft): the
+      # wiki bot then pins this new release on its download pages. Same
+      # pattern as the other release workflows of the organisation; a failure
+      # only warns, the bot's daily cron takes over.
+      - name: Jeton pour les robots en aval
+        id: jeton_aval
+        continue-on-error: true   # without a token, warn and let the crons take over
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_SECRET }}
+          owner: steamicc
+          repositories: wiki_steami          # the repositories of the targets, comma-separated
+          permission-actions: write
+
+      - name: Déclencher les robots en aval
+        continue-on-error: true   # a failed dispatch never fails the publication
+        env:
+          GH_TOKEN: ${{ steps.jeton_aval.outputs.token }}
+          JETON: ${{ steps.jeton_aval.outcome }}
+        run: |
+          if [ "$JETON" != success ]; then
+            echo "::warning::App token unavailable: the downstream bots will run on their crons."
+            exit 0
+          fi
+          # One target per "<repository> <bot>" string; a failed target does not stop the next ones.
+          for cible in "wiki_steami suivre-easyflash.yml"; do
+            read -r repo workflow <<<"$cible"
+            gh workflow run "$workflow" -R "steamicc/$repo" \
+              || echo "::warning::Could not dispatch $workflow in steamicc/$repo: it will run on its cron (check the App's Actions write permission and its installation on this repository)."
+          done
