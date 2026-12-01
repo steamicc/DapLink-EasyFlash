@@ -21,7 +21,7 @@ pub fn get_list_disks() -> Vec<DiskResult> {
         return result;
     };
 
-    for disk in disks.list() {
+    for disk in &disks {
         #[cfg(target_os = "windows")]
         match disk.name().to_str() {
             Some(s) => result.push(DiskResult {
