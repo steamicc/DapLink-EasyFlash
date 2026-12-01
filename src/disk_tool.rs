@@ -16,7 +16,12 @@ pub struct DiskResult {
 pub fn get_list_disks() -> Vec<DiskResult> {
     let mut result = Vec::new();
 
-    for disk in Disks::new_with_refreshed_list().list() {
+    // sysinfo 0.40: listing the disks can fail; no disk is found then.
+    let Ok(disks) = Disks::new_with_refreshed_list() else {
+        return result;
+    };
+
+    for disk in &disks {
         #[cfg(target_os = "windows")]
         match disk.name().to_str() {
             Some(s) => result.push(DiskResult {
