@@ -3,8 +3,8 @@ name = "easy_flash_daplink"
 version = "1.4.1"
 edition = "2021"
 license = "GPL-3.0-or-later"
-# Pinned to the highest MSRV among our direct deps (iced, iced_aw and sysinfo).
-rust-version = "1.88"
+# Pinned to the highest MSRV among our direct deps (sysinfo 0.40 needs 1.95).
+rust-version = "1.95"
 
 [dependencies]
 async-io = "2"
