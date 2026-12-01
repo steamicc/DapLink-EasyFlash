@@ -39,18 +39,21 @@ if [ "$check" = "--check" ]; then
     echo "error: a library of the bundled OpenOCD is missing" >&2
     exit 1
   fi
-  # Every library that xPack ships must resolve to the bundled copy.
-  for lib in "$libexec"/*.so*; do
-    name="$(basename "$lib")"
-    if grep -q "^[[:space:]]*${name} " "$work/ldd.txt" &&
-      ! grep -q "${name} => ${libexec}/" "$work/ldd.txt"; then
-      echo "error: ${name} does not resolve to ${libexec}" >&2
+  # Every library that xPack ships must resolve to the bundled copy (ldd
+  # prints it as <dest>/bin/../libexec/<name>: compare resolved paths).
+  bundled=0
+  while read -r name _ path _; do
+    [ -e "$libexec/$name" ] || continue
+    if [ "$(readlink -f "$path")" != "$(readlink -f "$libexec/$name")" ]; then
+      echo "error: ${name} resolves to ${path}, not to ${libexec}" >&2
       exit 1
     fi
-  done
-  grep -q "=> ${libexec}/" "$work/ldd.txt" || {
+    bundled=$((bundled + 1))
+  done < <(grep "=>" "$work/ldd.txt")
+  if [ "$bundled" -eq 0 ]; then
     echo "error: no library resolves to ${libexec}" >&2
     exit 1
-  }
+  fi
+  echo "${bundled} libraries resolve to the bundled libexec/"
   env -i "PATH=/usr/bin:/bin" "$dest/bin/openocd" --version
 fi
