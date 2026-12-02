@@ -152,6 +152,17 @@ Alterne les pins `PC10` et `PC12`.  (La vidéo est le résultat sur la STeaMi).
 | BLE Zigbee FFD dynamic | *   Dynamic Concurrent Mode BLE Zigbee FFD.<br>*   Supports Full BLE Stack and Zigbee FFD(Full Function Device) Compliant Platform ready.<br>*   BT SIG Certification listing : [Declaration ID D042164 / QDID 160724](https://launchstudio.bluetooth.com/ListingDetails/120676) | ✅   | ✅   | ✅   | ❌   |
 | BLE Zigbee RFD dynamic | *   Dynamic Concurrent Mode BLE Zigbee RFD.<br>*   Supports Full BLE Stack and Zigbee RFD(Reduced Function Device) Compliant Platform ready.<br>*   Optimized for Power consumption.<br>*   BT SIG Certification listing : [Declaration ID D042164 / QDID 160724](https://launchstudio.bluetooth.com/ListingDetails/120676) | ✅   | ✅   | ✅   | ❌   |
 
+## Financement
+
+Le développement de ce projet a été financé dans le cadre du projet I-NOVMICRO #2.
+
+> Opération soutenue par l'État dans le cadre de l'AMI Compétences et Métiers d'Avenir du Programme France 2030, opéré par la Caisse des Dépôts.
+
+<p>
+  <img src="https://raw.githubusercontent.com/steamicc/assets/main/financeurs/france-2030.png" alt="France 2030" height="80">
+  <img src="https://raw.githubusercontent.com/steamicc/assets/main/financeurs/banque-des-territoires-caisse-des-depots.png" alt="Banque des Territoires – Caisse des Dépôts" height="80">
+</p>
+
 ## Licence
 EasyFlash est distribué sous la [licence publique générale GNU v3 ou ultérieure](LICENSE) (`GPL-3.0-or-later`), comme les bibliothèques STeaMi. Elle couvre les fichiers de ce dépôt, sauf :
 
