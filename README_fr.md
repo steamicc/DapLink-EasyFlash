@@ -156,7 +156,7 @@ Alterne les pins `PC10` et `PC12`.  (La vidéo est le résultat sur la STeaMi).
 
 Le développement de ce projet a été financé dans le cadre du projet I-NOVMICRO #2.
 
-> Opération soutenue par l'État dans le cadre de l'AMI Compétences et Métiers d'Avenir du Programme France 2030, opéré par la Caisse des Dépôts.
+> Opération soutenue par l'État dans le cadre de l'AMI Compétences et Métiers d'Avenir du Programme France 2030, opéré par la Caisse des Dépôts, avec le soutien de la Région Sud.
 
 <p>
   <img src="https://raw.githubusercontent.com/steamicc/assets/main/financeurs/france-2030.png" alt="France 2030" height="80">
