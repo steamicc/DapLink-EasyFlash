@@ -1,0 +1,7 @@
+{"command": "Delete", "status": 0}
+{"command": "Delete", "status": 1}
+{"command": "Status", "status": 0, "table_valid": 1, "last_fus_status": 3, "last_ws_status": 1, "current_ws": 2}
+{"command": "Status", "status": 0, "table_valid": 0, "last_fus_status": 0, "last_ws_status": 0, "current_ws": 0}
+{"command": "Version", "status": 0, "table_valid": 1, "fus_version": 16908288, "copro_fw_version": "1.20.0", "ws_version": 18087938}
+{"command": "Version", "status": 0, "table_valid": 1, "fus_version": 16908288, "copro_fw_version": "255.255.255", "ws_version": 4294967295}
+{"command": "Version", "status": 0, "table_valid": 0, "fus_version": 0, "copro_fw_version": "1.20.0", "ws_version": 0}

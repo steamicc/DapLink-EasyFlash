@@ -25,7 +25,7 @@ use std::time::Duration;
 use crate::{
     log_entries::LogType,
     operator_tool::{
-        fus_state, is_fus_failure_code, operator_error_string, parse_copro_version,
+        fus_state, is_fus_failure_code, is_no_stack, operator_error_string, parse_copro_version,
         shci_cmd_status_string, upgrade_status_string, FusState, LineBuffer, OperatorResult,
         OperatorVersionResult, UPGRADE_ACK_COMMAND,
     },
@@ -71,12 +71,13 @@ pub enum VersionSeen {
         version: Option<(u32, u32)>,
         text: String,
     },
-    /// The FUS runs. `ws_version` is the installed stack (0 if none).
+    /// The FUS runs. `ws_version` is the installed stack (`is_no_stack`
+    /// if none).
     Fus { fus_version: u32, ws_version: u32 },
 }
 
 pub fn classify_version(v: &OperatorVersionResult) -> VersionSeen {
-    if v.fus_version == 0 {
+    if v.fus_version == 0 || v.table_valid == Some(0) {
         let version = parse_copro_version(&v.copro_fw_version).filter(|&(a, b)| (a, b) != (0, 0));
         VersionSeen::StackRunning {
             version,
@@ -157,11 +158,11 @@ pub fn end_of_observation(goal: UpgradeGoal, last: Option<&VersionSeen>) -> EndD
 
     match last {
         Some(VersionSeen::Fus { ws_version, .. })
-            if *ws_version != 0 && major_minor(*ws_version) == expected =>
+            if !is_no_stack(*ws_version) && major_minor(*ws_version) == expected =>
         {
             EndDecision::SendStart
         }
-        Some(VersionSeen::Fus { ws_version: 0, .. }) => EndDecision::Fail(
+        Some(VersionSeen::Fus { ws_version, .. }) if is_no_stack(*ws_version) => EndDecision::Fail(
             "The FUS reports no wireless stack after the install: the install has failed. \
              Start again."
                 .to_string(),
@@ -242,9 +243,9 @@ impl PassiveMonitor {
     }
 }
 
-/// The serial side of the follow-up, so that it can run against a fake
+/// The serial side of the follow-up (UPGRADE here, DELETE in `fus_delete`), so that it can run against a fake
 /// board in the tests.
-pub(crate) trait UpgradeIo {
+pub(crate) trait OperatorIo {
     fn send(&mut self, cmd: &[u8]) -> Result<(), String>;
     /// A complete line if one is there, without waiting.
     fn poll_line(&mut self) -> Result<Option<String>, String>;
@@ -254,7 +255,7 @@ pub(crate) trait UpgradeIo {
     async fn log(&mut self, entry: LogType);
 }
 
-fn check_total<I: UpgradeIo>(io: &I) -> Result<(), String> {
+fn check_total<I: OperatorIo>(io: &I) -> Result<(), String> {
     if io.elapsed() >= TOTAL_TIMEOUT {
         return Err(format!(
             "The FUS did not finish within {} s. Do not unplug the board: wait one minute, \
@@ -265,7 +266,7 @@ fn check_total<I: UpgradeIo>(io: &I) -> Result<(), String> {
     Ok(())
 }
 
-async fn log_state<I: UpgradeIo>(io: &mut I, result: &OperatorResult) {
+async fn log_state<I: OperatorIo>(io: &mut I, result: &OperatorResult) {
     io.log(LogType::Info(format!(
         "[upgrade] {} {}s  |  status: {} ({})  |  error: {} ({})",
         result.command.as_deref().unwrap_or("?"),
@@ -279,7 +280,7 @@ async fn log_state<I: UpgradeIo>(io: &mut I, result: &OperatorResult) {
 }
 
 /// Feeds a line that is not a VERSION answer to the passive monitor.
-async fn on_operator_line<I: UpgradeIo>(
+async fn on_operator_line<I: OperatorIo>(
     io: &mut I,
     passive: &mut PassiveMonitor,
     line: &str,
@@ -306,7 +307,7 @@ async fn on_operator_line<I: UpgradeIo>(
 
 /// Sends VERSION once and waits for its answer. Other lines go to the
 /// passive monitor. `None` when no answer came.
-async fn ask_version<I: UpgradeIo>(
+async fn ask_version<I: OperatorIo>(
     io: &mut I,
     passive: &mut PassiveMonitor,
     last_logged: &mut Option<(Option<String>, u32, Option<u32>)>,
@@ -328,7 +329,7 @@ async fn ask_version<I: UpgradeIo>(
 
 /// Reads VERSION until the goal is reached or `until` (time since the
 /// start) has passed. Returns the goal text, and the last answer.
-async fn observe<I: UpgradeIo>(
+async fn observe<I: OperatorIo>(
     io: &mut I,
     goal: UpgradeGoal,
     until: Duration,
@@ -375,7 +376,7 @@ async fn observe<I: UpgradeIo>(
 
 /// Sends UPGRADE and follows it (see the module documentation). Returns the
 /// version reached, as text.
-pub(crate) async fn run_upgrade<I: UpgradeIo>(
+pub(crate) async fn run_upgrade<I: OperatorIo>(
     io: &mut I,
     goal: UpgradeGoal,
 ) -> Result<String, String> {
@@ -504,7 +505,7 @@ pub fn poll_serial_line(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::VecDeque;
 
     use super::*;
@@ -514,16 +515,18 @@ mod tests {
 
     /// A board that answers the operator commands from a script, and
     /// records every command sent. Time only moves in `sleep`.
-    struct FakeBoard {
-        now: Duration,
-        sent: Vec<String>,
+    pub(crate) struct FakeBoard {
+        pub(crate) now: Duration,
+        pub(crate) sent: Vec<String>,
         pending: VecDeque<(Duration, String)>,
         answer: Answer,
-        logs: Vec<String>,
+        pub(crate) logs: Vec<String>,
     }
 
     impl FakeBoard {
-        fn new(answer: impl FnMut(&str, Duration) -> Vec<(Duration, String)> + 'static) -> Self {
+        pub(crate) fn new(
+            answer: impl FnMut(&str, Duration) -> Vec<(Duration, String)> + 'static,
+        ) -> Self {
             Self {
                 now: Duration::ZERO,
                 sent: Vec::new(),
@@ -533,12 +536,12 @@ mod tests {
             }
         }
 
-        fn sent(&self, cmd: &str) -> usize {
+        pub(crate) fn sent(&self, cmd: &str) -> usize {
             self.sent.iter().filter(|c| *c == cmd).count()
         }
     }
 
-    impl UpgradeIo for FakeBoard {
+    impl OperatorIo for FakeBoard {
         fn send(&mut self, cmd: &[u8]) -> Result<(), String> {
             let cmd = String::from_utf8_lossy(cmd).trim().to_string();
             let now = self.now;

@@ -17,21 +17,46 @@ This folder holds the sources of the operator, so that it can be read and rebuil
 
 | Command | Action | Answer |
 |---------|--------|--------|
-| `VERSION` | Reads the FUS and wireless stack versions | `{"command": "Version", "status": 0, "fus_version": …, "copro_fw_version": "x.y.z", "ws_version": …}` |
-| `STATUS` | Calls `SHCI_C2_FUS_GetState` and reads the head of the device information table | `{"command": "Status", "status": …, "last_fus_status": …, "last_ws_status": …, "current_ws": …}` |
-| `DELETE` | Calls `SHCI_C2_FUS_FwDelete` (deletes the wireless stack) | `{"command ": "Delete", "status": …}` |
+| `VERSION` | Reads the FUS and wireless stack versions | `{"command": "Version", "status": 0, "table_valid": …, "fus_version": …, "copro_fw_version": "x.y.z", "ws_version": …}` |
+| `STATUS` | Calls `SHCI_C2_FUS_GetState` and reads the head of the device information table | `{"command": "Status", "status": 0, "table_valid": …, "last_fus_status": …, "last_ws_status": …, "current_ws": …}`, or `{"command": "Status", "status": …, "error": …}` when the state is not 0 |
+| `DELETE` | Calls `SHCI_C2_FUS_FwDelete` (deletes the wireless stack) | `{"command": "Delete", "status": …}` |
 | `UPGRADE` | Calls `SHCI_C2_FUS_FwUpgrade`, then polls `SHCI_C2_FUS_GetState` every 100 ms until it returns 0 | `{"command": "Upgrade", …}` then `{"command": "Upgrade(status)", …}` lines |
 | `START` | Calls `SHCI_C2_FUS_StartWs` | `{"command": "Start", "status": …}` |
 | `RESET` | Resets the STM32WB55 | none |
 | `HELP` | Prints the list of commands | text |
 
-Commands are case insensitive. The `"command "` key of the `DELETE` answer has a trailing space in the source; EasyFlash does not read that key.
+Commands are case insensitive.
+
+The values come from the device information table of the FUS (AN5185 Rev 15, table 9):
+
+- `table_valid`: 1 when the table holds the FUS marker `0xA94656B9`, so when the FUS runs. 0 when the wireless stack runs: the other values of the table (`fus_version`, `ws_version`, `last_fus_status`, `last_ws_status`, `current_ws`) are then 0. `copro_fw_version` is right in both cases.
+- `last_fus_status`: last FUS active state (0 idle, 1 stack upgrade, 2 FUS upgrade, 3 service, 4 stack running, 255 error).
+- `last_ws_status`: last wireless stack state (0 not started, 1 running, 255 error).
+- `current_ws`: type of the wireless stack (0 none, 1 Bluetooth Low Energy, 2 and 3 Thread, others in the ST documentation of the stacks).
+- `ws_version`: 0xFFFFFFFF without a stack in the documentation of ST, 0 on the STeaMi V1c.
+
+The `status` of `DELETE` is 0 (operation started) or 1 (fail, also when there is no stack to delete). The FUS resets the board while it deletes, so the answer can be lost: EasyFlash checks the end of the deletion with `STATUS` and `VERSION`.
+
+## Compatibility with EasyFlash
+
+The release archives contain EasyFlash and the operator of the same version. Every other pair still works:
+
+| EasyFlash | Operator up to v1.4.2 | Operator after v1.4.2 |
+|-----------|-----------------------|-----------------------|
+| Up to v1.4.2 | Works, but does not check the deletion | Works, but does not check the deletion |
+| After v1.4.2 | Works, and checks the deletion | Works, and checks the deletion |
+
+The operator up to v1.4.2 has no `table_valid`, spells the key of the `DELETE` answer `"command "`, and prints wrong values for `last_fus_status`, `last_ws_status` and `current_ws`: read these three only when `table_valid` is there. EasyFlash does not use them.
+
+## Tests
+
+`tests/run.sh` builds the decoding of the table and the text of the answers (`FUS_Replies.h`) on a PC, without a board, and compares them with `tests/replies.txt`. The Rust tests of EasyFlash parse the same file.
 
 ## Provenance
 
-The files in this folder are byte-for-byte copies of the files of the same path in the `steamicc/codal-steami-samples` repository, commit `47c3b989165c197ddeaf60c334f721ac2b421a8b` (2024-10-30, the last commit of its `main` branch). That repository is going to be archived; this folder replaces it as the reference for the operator.
+The files of the table below were first byte-for-byte copies of the files of the same path in the `steamicc/codal-steami-samples` repository, commit `47c3b989165c197ddeaf60c334f721ac2b421a8b` (2024-10-30, the last commit of its `main` branch). That repository is going to be archived; this folder replaces it as the reference for the operator. `FUS_WS_Operator.cpp` has changed since (table decoding and `DELETE` answer), and `FUS_Replies.h` and `tests/` were written here.
 
-| File here | Git blob |
+| File here | Git blob of the original |
 |-----------|----------|
 | `samples/Peripherals/FUS_WS_Operator/FUS_WS_Operator.cpp` | `44186235d863b690ac934fd9d0d196909a789349` |
 | `samples/Peripherals/FUS_WS_Operator/FUS_WS_Operator.h` | `1844b7b12d5aefe6555f6a675f0137ef7548bc28` |
@@ -41,18 +66,18 @@ The files in this folder are byte-for-byte copies of the files of the same path 
 | `target-locked.json` | `91d322f4bc013e97045bc8edf07c5cad0939c34b` |
 | `LICENSE` | `a38b82ead6a694c21045c84be60ed9b346da4e1b` |
 
-The two operator files have not changed since the first commit of that repository (`212ab1679e4d8393a501397c4dc591f579ebc739`, 2024-10-29). `samples/main.cpp`, `CMakeLists.txt`, `target.json` and `target-locked.json` make this folder a CODAL target, as it was in the original repository. Only the operator sample is kept: `samples/main.cpp` still lists the other samples, but with `FUS_WS_OPERATOR_SAMPLE` defined it only includes `FUS_WS_Operator.h`.
+In that repository, the two operator files never changed after its first commit (`212ab1679e4d8393a501397c4dc591f579ebc739`, 2024-10-29). `samples/main.cpp`, `CMakeLists.txt`, `target.json` and `target-locked.json` make this folder a CODAL target, as it was in the original repository. Only the operator sample is kept: `samples/main.cpp` still lists the other samples, but with `FUS_WS_OPERATOR_SAMPLE` defined it only includes `FUS_WS_Operator.h`.
 
 ### The hex file and these sources
 
-The hex files were added to EasyFlash in commit `535758d` (2025-04-23). Their SHA-256 sums are:
+`wb55_operator.hex` is the build of this folder with the steps of [Rebuild](#rebuild). Two builds in separate folders gave the same file. SHA-256 sums:
 
 ```
-0801ec7ec78dff3791061a748d64bd893ffc36a9c1c68b0df561a11037c56057  wireless_stack/wb55_operator.hex
-81b2517f3e6e3752e740315de1c368326ecdada714dc03b3a087ab03f8a6d561  wireless_stack/wb55_operator_no_end.hex
+7f704fd2697a2e26cadc323d08efd521e0c4017f6cf5cae8accaf995930a3a0d  wireless_stack/wb55_operator.hex
+2e0ff88048f2ac7810beb691a86818882ef4d3ab386fd56479d05a624b07e21f  wireless_stack/wb55_operator_no_end.hex
 ```
 
-`wb55_operator.hex` was built from a slightly different version of these sources. It contains every message of `FUS_WS_Operator.cpp`, and also the message `Unknown command '%s'`, right after the `HELP` text. That message is not in `FUS_WS_Operator.cpp`, nor in the default branches of the CODAL libraries listed in `target.json`. The source of that version has not been published. A build of this folder gives the same commands and the same answers, but it does not print a message for an unknown command, and the hex file is not identical.
+Up to v1.4.2, EasyFlash had another build, added in commit `535758d` (2025-04-23), from a version of the sources that was never published: it also answered `Unknown command '%s'` to an unknown command. The present operator prints nothing in that case.
 
 ## License
 
@@ -66,7 +91,7 @@ The hex files were added to EasyFlash in commit `535758d` (2025-04-23). Their SH
 
 ## Rebuild
 
-The build uses the CODAL build tool ([letssteam/codal](https://github.com/letssteam/codal)) and the Docker image `letssteam/makecode-toolchain:latest` (Arm GNU toolchain, CMake, Python), the same as the original continuous integration. These steps have not been run again since the copy.
+The build uses the CODAL build tool ([letssteam/codal](https://github.com/letssteam/codal)) and the Docker image `letssteam/makecode-toolchain:latest` (Arm GNU toolchain, CMake, Python), the same as the original continuous integration. The hex files of this repository were built on 2026-12-29 with commit `a22624a4d80825097e5543b44292ec2c6f5f5ce1` of the build tool and the image `sha256:957c27d3d589234f31a24e7ecb4dd5dc336055413b0161c751c3fbfeeef5f909`.
 
 ```sh
 git clone https://github.com/letssteam/codal.git
@@ -97,4 +122,4 @@ docker run --rm -v "$PWD":/codal -w /codal letssteam/makecode-toolchain:latest .
 head -n -1 wireless_stack/wb55_operator.hex > wireless_stack/wb55_operator_no_end.hex
 ```
 
-The last line of `wb55_operator.hex` must be `:00000001FF`. Check this before removing it.
+The last line of `wb55_operator.hex` must be `:00000001FF`. `tests/run.sh` checks that the two files match. Then update the sums above.

@@ -28,7 +28,8 @@ use serialport::{SerialPort, SerialPortType};
 
 use crate::{
     dirs,
-    fus_upgrade::{poll_serial_line, run_upgrade, UpgradeGoal, UpgradeIo},
+    fus_delete::run_delete,
+    fus_upgrade::{poll_serial_line, run_upgrade, OperatorIo, UpgradeGoal},
     log_entries::{LogEntries, LogType},
     open_ocd_task,
     operator_tool::{LineBuffer, OperatorVersionResult},
@@ -43,7 +44,6 @@ use super::{
     messages::{Message, TabWsMessage},
 };
 
-const DELETE_CMD: &[u8] = "DELETE\n".as_bytes();
 const STATUS_CMD: &[u8] = "STATUS\n".as_bytes();
 const VERSION_CMD: &[u8] = "VERSION\n".as_bytes();
 
@@ -457,7 +457,7 @@ impl TabWirelessStack {
 
         let serial = self.serial_selected.as_ref().unwrap().clone();
         message_runner!(async move |mut o| {
-            let mut port = match Self::open_port(&serial.port) {
+            let port = match Self::open_port(&serial.port) {
                 Ok(port) => port,
                 Err(e) => {
                     Self::send_log(
@@ -470,39 +470,19 @@ impl TabWirelessStack {
                 }
             };
 
-            let mut success = false;
-            for attempt in 0..3 {
-                Timer::after(Duration::from_secs(1)).await;
-                match Self::send_and_read_serial(&mut port, DELETE_CMD, None, None).await {
-                    Ok(_) => {
-                        success = true;
-                        break;
-                    }
-                    Err(e) => {
-                        Self::send_log(
-                            &mut o,
-                            LogType::Warning(format!(
-                                "Delete attempt #{} failed. Error: {e}",
-                                attempt + 1
-                            )),
-                        )
-                        .await
-                    }
-                }
-            }
+            Timer::after(Duration::from_secs(1)).await;
 
-            if !success {
-                Self::send_log(
-                    &mut o,
-                    LogType::Error("Unable to send delete command.".to_string()),
-                )
-                .await;
-                Self::send_step(&mut o, FwStep::Ready).await;
-                return;
-            }
+            let result = run_delete(&mut SerialOperatorIo {
+                port,
+                lines: LineBuffer::default(),
+                start: Instant::now(),
+                sender: &mut o,
+            })
+            .await;
 
-            match Self::send_double_status(&mut port, &mut o).await {
-                Ok(_) => Self::send_step(&mut o, FwStep::StepFlashFW).await,
+            // OpenOCD must not write the flash before the end of the deletion.
+            match result {
+                Ok(()) => Self::send_step(&mut o, FwStep::StepFlashFW).await,
                 Err(e) => Self::error_handle(&mut o, e).await,
             };
         })
@@ -828,7 +808,7 @@ impl TabWirelessStack {
 
         Timer::after(Duration::from_secs(5)).await;
 
-        let mut io = SerialUpgradeIo {
+        let mut io = SerialOperatorIo {
             port,
             lines: LineBuffer::default(),
             start: Instant::now(),
@@ -863,15 +843,15 @@ impl TabWirelessStack {
     }
 }
 
-/// The serial port and the log of the tab, for `run_upgrade`.
-struct SerialUpgradeIo<'a> {
+/// The serial port and the log of the tab, for `run_delete` and `run_upgrade`.
+struct SerialOperatorIo<'a> {
     port: Box<dyn SerialPort>,
     lines: LineBuffer,
     start: Instant,
     sender: &'a mut Sender<TabWsMessage>,
 }
 
-impl UpgradeIo for SerialUpgradeIo<'_> {
+impl OperatorIo for SerialOperatorIo<'_> {
     fn send(&mut self, cmd: &[u8]) -> Result<(), String> {
         self.port
             .write_all(cmd)

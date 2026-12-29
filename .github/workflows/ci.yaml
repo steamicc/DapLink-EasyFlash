@@ -48,6 +48,9 @@ jobs:
       - name: Test
         run: cargo test --release --locked
 
+      - name: Test the replies of the FUS operator
+        run: fus-operator/tests/run.sh
+
   openocd_linux:
     name: "OpenOCD bundle (Linux)"
     runs-on: ubuntu-24.04
