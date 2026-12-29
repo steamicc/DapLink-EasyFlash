@@ -3,24 +3,13 @@
 #include <cstdio>
 #include <string>
 
+#include "FUS_Replies.h"
 #include "HCI_SharedMemory.h"
 #include "shci.h"
 #include "stm32_def.h"
 
 using namespace std;
 using namespace codal;
-
-struct Fus_WS_Status {
-    union {
-        struct {
-            uint8_t current_wireless_stack : 8;
-            uint8_t last_wireless_stack_state : 8;
-            uint8_t last_fus_active_state : 8;
-            uint8_t RSVD : 8;
-        };
-        uint32_t status;
-    };
-};
 
 bool click_button(codal::STM32Pin& btn)
 {
@@ -44,10 +33,8 @@ void FUS_WS_Operator(STeaMi& steami)
 
     LL_PWR_EnableBootC2();
 
-    uint32_t base_address                  = *((uint32_t*)0x20030000);
-    uint32_t offset_version                = 0xC;
-    uint32_t offsset_Fus_WS_Status         = 0x4;
-    uint32_t offset_wireless_stack_version = 0x14;
+    const auto* device_info_table = reinterpret_cast<const volatile uint32_t*>(*((uint32_t*)0x20030000));
+    char reply[256];
 
     while (true) {
         ManagedString str = steami.serial.readUntil("\n", ASYNC);
@@ -57,8 +44,8 @@ void FUS_WS_Operator(STeaMi& steami)
             for (auto& c : command) c = toupper(c);
 
             if (command == "DELETE") {
-                printf(R"({"command ": "Delete", "status": %u})", SHCI_C2_FUS_FwDelete());
-                printf("\n");
+                fus::format_delete(reply, sizeof(reply), SHCI_C2_FUS_FwDelete());
+                printf("%s\n", reply);
             }
 
             if (command == "RESET") {
@@ -71,7 +58,6 @@ void FUS_WS_Operator(STeaMi& steami)
             }
 
             if (command == "STATUS") {
-                Fus_WS_Status fus_ws_status;
                 SHCI_FUS_GetState_ErrorCode_t error_get_state;
                 uint8_t status = SHCI_C2_FUS_GetState(&error_get_state);
 
@@ -81,13 +67,8 @@ void FUS_WS_Operator(STeaMi& steami)
                     continue;
                 }
 
-                fus_ws_status.status = *((uint32_t*)(base_address + offsset_Fus_WS_Status));
-
-                printf(
-                    R"({"command": "Status", "status": %u, "last_fus_status": %u, "last_ws_status": %u, "current_ws": %u})",
-                    status, fus_ws_status.last_fus_active_state, fus_ws_status.last_wireless_stack_state,
-                    fus_ws_status.current_wireless_stack);
-                printf("\n");
+                fus::format_status(reply, sizeof(reply), status, fus::read_device_info(device_info_table));
+                printf("%s\n", reply);
             }
 
             if (command == "UPGRADE") {
@@ -106,12 +87,10 @@ void FUS_WS_Operator(STeaMi& steami)
             if (command == "VERSION") {
                 WirelessFwInfo_t p_wireless_info;
                 SHCI_GetWirelessFwInfo(&p_wireless_info);
-                printf(
-                    R"({"command": "Version", "status": 0, "fus_version": %u, "copro_fw_version": "%d.%d.%d", "ws_version": %u})",
-                    *((uint32_t*)(base_address + offset_version)), p_wireless_info.VersionMajor,
-                    p_wireless_info.VersionMinor, p_wireless_info.VersionSub,
-                    *((uint32_t*)(base_address + offset_wireless_stack_version)));
-                printf("\n");
+                fus::format_version(reply, sizeof(reply), fus::read_device_info(device_info_table),
+                                    p_wireless_info.VersionMajor, p_wireless_info.VersionMinor,
+                                    p_wireless_info.VersionSub);
+                printf("%s\n", reply);
             }
 
             if (command == "HELP") {

@@ -4,6 +4,11 @@ use serde::Deserialize;
 #[derive(Debug, Default, Clone, Deserialize)]
 pub struct OperatorVersionResult {
     pub status: u32,
+    /// 1 when the FUS runs, 0 when the wireless stack runs. Absent from the
+    /// operator shipped up to v1.4.2, where `fus_version` 0 is the only sign
+    /// that the stack runs. The present operator keeps that 0 as well.
+    #[serde(default)]
+    pub table_valid: Option<u32>,
     pub fus_version: u32,
     pub copro_fw_version: String,
     pub ws_version: u32,
@@ -13,9 +18,10 @@ pub struct OperatorVersionResult {
 pub struct OperatorResult {
     /// `"Upgrade"` for the acknowledgement of the UPGRADE command,
     /// `"Upgrade(status)"` for the FUS states the operator prints after it,
-    /// `"Status"` for the answer to STATUS. Absent from the DELETE answer,
-    /// whose key is spelled `"command "` by the operator.
-    #[serde(default)]
+    /// `"Status"` for the answer to STATUS, `"Delete"` for the answer to
+    /// DELETE. The operator shipped up to v1.4.2 spells the key `"command "`
+    /// in that last one.
+    #[serde(default, alias = "command ")]
     pub command: Option<String>,
     pub status: u32,
     pub error: Option<u32>,
@@ -40,10 +46,33 @@ pub fn operator_error_string(error_code: u32) -> &'static str {
         0x09 => "FUS_AUTH_TAG_CUST_NOTFOUND => Customer Authentication tag not found in the image",
         0x0A => "FUS_AUTH_KEY_LOCKED => The key that the user tries to load is currently locked",
         0x11 => "FUS_FW_ROLLBACK_ERROR",
+        0x12 => "FUS_BUSY => There is an operation already ongoing",
         0xFE => "FUS_STATE_NOT_RUNNING => The FUS is not running (the wireless stack runs on CPU2)",
         0xFF => "FUS_STATE_ERR_UNKNOWN",
         _ => "Unknown code"
     }
+}
+
+/// `command` of the answer to STATUS: its `status` is the FUS state.
+pub const STATUS_COMMAND: &str = "Status";
+/// `command` of the answer to DELETE: its `status` says whether the FUS
+/// accepted the command (see `delete_status_string`), it is not a FUS state.
+pub const DELETE_COMMAND: &str = "Delete";
+
+/// Meaning of the `status` of the DELETE answer (AN5185 Rev 15, table 14).
+pub fn delete_status_string(status: u32) -> &'static str {
+    match status {
+        0x00 => "operation started",
+        0x01 => "fail",
+        0xFF => "command not supported: the wireless stack, not the FUS, answered",
+        _ => "not defined by ST",
+    }
+}
+
+/// No wireless stack in the "wireless stack version" of the FUS table:
+/// 0xFFFFFFFF in AN5185 (table 9), 0 on the STeaMi V1c (FUS 1.2.0).
+pub fn is_no_stack(ws_version: u32) -> bool {
+    matches!(ws_version, 0 | 0xFFFF_FFFF)
 }
 
 /// Name of the `SHCI_CmdStatus_t` returned by `SHCI_C2_FUS_FwUpgrade`
@@ -177,8 +206,53 @@ mod tests {
         );
         assert_eq!((status.status, status.error), (0, None));
 
-        let delete = line(r#"{"command ": "Delete", "status": 0}"#);
-        assert_eq!(delete.command, None);
+        // Operator shipped up to v1.4.2, then the present one.
+        for json in [
+            r#"{"command ": "Delete", "status": 1}"#,
+            r#"{"command": "Delete", "status": 1}"#,
+        ] {
+            let delete = line(json);
+            assert_eq!(delete.command.as_deref(), Some(DELETE_COMMAND));
+            assert_eq!(delete.status, 1);
+        }
+    }
+
+    /// The replies that fus-operator/tests/run.sh checks on the C++ side.
+    #[test]
+    fn parses_every_reply_of_the_present_operator() {
+        let mut versions = Vec::new();
+        let mut commands = Vec::new();
+        for reply in include_str!("../fus-operator/tests/replies.txt").lines() {
+            match serde_json::from_str::<OperatorVersionResult>(reply) {
+                Ok(v) => versions.push((v.table_valid, v.fus_version, v.ws_version)),
+                Err(_) => commands.push(line(reply).command.unwrap()),
+            }
+        }
+        assert_eq!(commands, ["Delete", "Delete", "Status", "Status"]);
+        assert_eq!(
+            versions,
+            [
+                (Some(1), 0x0102_0000, 0x0114_0002),
+                (Some(1), 0x0102_0000, 0xFFFF_FFFF),
+                (Some(0), 0, 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn version_of_the_older_operator_has_no_table_valid() {
+        let v: OperatorVersionResult = serde_json::from_str(
+            r#"{"command": "Version", "status": 0, "fus_version": 0, "copro_fw_version": "1.20.0", "ws_version": 118292500}"#,
+        )
+        .unwrap();
+        assert_eq!((v.table_valid, v.fus_version), (None, 0));
+    }
+
+    #[test]
+    fn no_stack_values() {
+        assert!(is_no_stack(0));
+        assert!(is_no_stack(0xFFFF_FFFF));
+        assert!(!is_no_stack(0x0114_0002));
     }
 
     #[test]
