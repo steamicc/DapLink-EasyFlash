@@ -29,9 +29,9 @@ pub async fn unlock_target() -> Result<ProcessResult, String> {
     let path_script = script_folder.join(UNLOCK_SCRIPT_FILENAME);
 
     let mut command = Command::new(dirs::openocd_program());
-    command.args(&["-f", &format!("{}", path_script.to_str().unwrap())]);
+    command.args(["-f", path_script.to_str().unwrap()]);
 
-    Ok(run_command_sender::<TabDaplinkMessage>(&mut command, None).await?)
+    run_command_sender::<TabDaplinkMessage>(&mut command, None).await
 }
 
 pub async fn erase_target() -> Result<ProcessResult, String> {
@@ -39,9 +39,9 @@ pub async fn erase_target() -> Result<ProcessResult, String> {
     let path_script = script_folder.join(ERASE_SCRIPT_FILENAME);
 
     let mut command = Command::new(dirs::openocd_program());
-    command.args(&["-f", &format!("{}", path_script.to_str().unwrap())]);
+    command.args(["-f", path_script.to_str().unwrap()]);
 
-    Ok(run_command_sender::<TabDaplinkMessage>(&mut command, None).await?)
+    run_command_sender::<TabDaplinkMessage>(&mut command, None).await
 }
 
 pub async fn flash_target(bin_path: PathBuf) -> Result<ProcessResult, String> {
@@ -63,14 +63,9 @@ pub async fn flash_target(bin_path: PathBuf) -> Result<ProcessResult, String> {
         .map_err(|_| "Failed to convert tmp_dir to string.")?;
 
     let mut command = Command::new(dirs::openocd_program());
-    command.args(&[
-        "-s",
-        &tmp_dir_string,
-        "-f",
-        &format!("{}", path_script.to_str().unwrap()),
-    ]);
+    command.args(["-s", &tmp_dir_string, "-f", path_script.to_str().unwrap()]);
 
-    Ok(run_command_sender::<TabDaplinkMessage>(&mut command, None).await?)
+    run_command_sender::<TabDaplinkMessage>(&mut command, None).await
 }
 
 pub fn is_installed() -> Result<bool, String> {
@@ -87,7 +82,7 @@ pub async fn flash_wb55(
     sender: &mut Sender<TabWsMessage>,
 ) -> Result<ProcessResult, String> {
     let mut command = Command::new(dirs::openocd_program());
-    command.args(&[
+    command.args([
         "-f",
         WB55_CONFIG,
         "-c",
@@ -123,7 +118,7 @@ where
         .into_string()
         .map_err(|_| "Failed to convert tmp_dir to string.")?;
 
-    cmd.args(&["-s", &config_folder, "-s", &tmp_folder, "-s", &ws_folder]);
+    cmd.args(["-s", &config_folder, "-s", &tmp_folder, "-s", &ws_folder]);
 
     // The xpack-bundled OpenOCD ships its standard scripts alongside the
     // executable in `<exe_dir>/scripts/`. Our .cfg files reference these via
@@ -149,6 +144,10 @@ where
     let thread_stderr = thread::spawn(move || {
         let lines = BufReader::new(stderr).lines();
 
+        // Skip a line that is not UTF-8 and keep reading: with the
+        // `map_while` of clippy, reading would stop and OpenOCD
+        // could block on a full pipe.
+        #[allow(clippy::manual_flatten)]
         for line in lines {
             if let Ok(line) = line {
                 eprintln!("[OPEN OCD] {line}");
@@ -164,6 +163,10 @@ where
     let thread_stdout = thread::spawn(move || {
         let lines = BufReader::new(stdout).lines();
 
+        // Skip a line that is not UTF-8 and keep reading: with the
+        // `map_while` of clippy, reading would stop and OpenOCD
+        // could block on a full pipe.
+        #[allow(clippy::manual_flatten)]
         for line in lines {
             if let Ok(line) = line {
                 println!("[OPEN OCD] {line}");

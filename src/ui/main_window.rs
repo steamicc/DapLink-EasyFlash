@@ -31,10 +31,9 @@ impl MainWindow {
             Message::WirelessStack(ws_message) => self.tab_ws.update(ws_message),
 
             Message::ApplicationEvent(event) => match event {
-                Event::Keyboard(_)
-                | Event::Mouse(_)
-                | Event::Touch(_)
-                | Event::InputMethod(_) => Task::none(),
+                Event::Keyboard(_) | Event::Mouse(_) | Event::Touch(_) | Event::InputMethod(_) => {
+                    Task::none()
+                }
                 Event::Window(event) => match event {
                     iced::window::Event::Opened { .. } => {
                         match dirs::get_settings_dir() {
@@ -48,7 +47,7 @@ impl MainWindow {
                             Err(e) => eprintln!("Failed to get settings dirs (Error: {e}"),
                         };
                         self.tab_ws.refresh_serial_ports();
-                        return Task::none();
+                        Task::none()
                     }
                     iced::window::Event::CloseRequested => {
                         // Suppress the close while an operation is in progress
@@ -58,9 +57,7 @@ impl MainWindow {
                         // task the app if they really need out, but a misclick
                         // on the X shouldn't brick the device.
                         if self.tab_daplink.is_busy() || self.tab_ws.is_busy() {
-                            eprintln!(
-                                "Close request ignored: an operation is in progress."
-                            );
+                            eprintln!("Close request ignored: an operation is in progress.");
                             return Task::none();
                         }
 
@@ -77,7 +74,7 @@ impl MainWindow {
                             }
                             Err(e) => eprintln!("Failed to get settings dirs (Error: {e}"),
                         };
-                        return iced::window::latest().and_then(iced::window::close);
+                        iced::window::latest().and_then(iced::window::close)
                     }
                     _ => Task::none(),
                 },
@@ -89,7 +86,7 @@ impl MainWindow {
         }
     }
 
-    pub fn view(&self) -> Element<Message> {
+    pub fn view(&self) -> Element<'_, Message> {
         let mut col = column![TabBar::new(Message::TabBarSelected)
             .push(DAPLINK_TAB, TabLabel::Text("DapLink".into()))
             .push(WIRELESS_STACK_TAB, TabLabel::Text("Wireless Stack".into()))
@@ -181,7 +178,10 @@ mod tests {
         let s = serde_json::to_string(&w).unwrap();
 
         // New shape: top-level keys for both tabs.
-        assert!(s.contains(r#""tab_daplink""#), "missing tab_daplink in: {s}");
+        assert!(
+            s.contains(r#""tab_daplink""#),
+            "missing tab_daplink in: {s}"
+        );
         assert!(s.contains(r#""tab_ws""#), "missing tab_ws in: {s}");
 
         // Legacy data preserved under tab_daplink.
