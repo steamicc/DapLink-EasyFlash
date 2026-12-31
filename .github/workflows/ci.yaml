@@ -134,3 +134,18 @@ jobs:
 
       - name: Build
         run: cargo build --target x86_64-pc-windows-gnu --release --locked
+
+  # Green when all the other jobs of the workflow are. Required check: do not rename it.
+  ci-ok:
+    name: ci-ok
+    needs: [lint, build, openocd_linux, build_windows]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Read the results of the other jobs
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$RESULTS"
+          jq -e 'all(.[]; .result == "success")' <<< "$RESULTS"

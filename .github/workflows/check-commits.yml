@@ -1,0 +1,56 @@
+name: check-commits
+
+# Pull requests are squash-merged: the messages of their commits make the body of the
+# message on main. The job `check-commit-messages` is a required check: do not rename it.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-commit-messages:
+    name: check-commit-messages
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # Dependabot cannot follow these conventions: its branch is dependabot/...
+      DEPENDABOT: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && startsWith(github.head_ref, 'dependabot/') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate branch name
+        if: env.DEPENDABOT != 'true'
+        env:
+          BRANCH: ${{ github.head_ref }}
+        run: |
+          regex='^(feat|fix|docs|tooling|ci|test|style|chore|refactor)/[a-z0-9]+([._-][a-z0-9]+)*$'
+          if ! [[ "$BRANCH" =~ $regex ]]; then
+            echo "::error::Branch name not allowed: $BRANCH. Expected form: <type>/<kebab-case>, for example fix/broken-link"
+            exit 1
+          fi
+          echo "Branch name OK: $BRANCH"
+
+      - name: Validate commit messages
+        if: env.DEPENDABOT != 'true'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          commits=$(git rev-list --no-merges --reverse "$BASE..$HEAD")
+          status=0
+          for sha in $commits; do
+            subject=$(git log -1 --format=%s "$sha")
+            if ! bash scripts/check-pr-title.sh "$subject"; then
+              status=1
+            fi
+          done
+          exit $status
