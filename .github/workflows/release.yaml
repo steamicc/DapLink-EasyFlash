@@ -20,7 +20,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         # Immutable releases forbid adding files to a published release, so the
         # release stays a draft until all the files are uploaded.
-        run: gh release create "${{ github.ref_name }}" --repo "${{ github.repository }}" --draft --verify-tag --title "${{ github.ref_name }}" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
 
   relase_linux:
     needs: create_release
@@ -62,13 +62,13 @@ jobs:
       - name: Prepare artifacts
         run: |
           mkdir artifacts
-          mv easy_flash_daplink artifacts/easy_flash_daplink-${{github.ref_name}}-${{matrix.os}}
-          mv linux.zip artifacts/easy_flash_daplink-${{github.ref_name}}-xpack-${{matrix.os}}.zip
+          mv easy_flash_daplink "artifacts/easy_flash_daplink-${GITHUB_REF_NAME}-${{matrix.os}}"
+          mv linux.zip "artifacts/easy_flash_daplink-${GITHUB_REF_NAME}-xpack-${{matrix.os}}.zip"
 
       - name: Upload artifacts to the draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${{ github.ref_name }}" artifacts/* --repo "${{ github.repository }}"
+        run: gh release upload "$GITHUB_REF_NAME" artifacts/* --repo "$GITHUB_REPOSITORY"
 
   relase_windows:
     needs: create_release
@@ -113,13 +113,13 @@ jobs:
       - name: Prepare artifacts
         run: |
           mkdir artifacts
-          mv easy_flash_daplink.exe artifacts/easy_flash_daplink-${{github.ref_name}}.exe
-          mv windows.zip artifacts/easy_flash_daplink-${{github.ref_name}}-xpack-windows.zip
+          mv easy_flash_daplink.exe "artifacts/easy_flash_daplink-${GITHUB_REF_NAME}.exe"
+          mv windows.zip "artifacts/easy_flash_daplink-${GITHUB_REF_NAME}-xpack-windows.zip"
 
       - name: Upload artifacts to the draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${{ github.ref_name }}" artifacts/* --repo "${{ github.repository }}"
+        run: gh release upload "$GITHUB_REF_NAME" artifacts/* --repo "$GITHUB_REPOSITORY"
 
   publish_release:
     name: "Publish release"
@@ -130,7 +130,7 @@ jobs:
       - name: Publish the draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release edit "${{ github.ref_name }}" --repo "${{ github.repository }}" --draft=false
+        run: gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false
 
       # Only reached once the release is published (never for a draft): the
       # wiki bot then pins this new release on its download pages. Same
