@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   pr-title:
-    name: PR title
+    name: pr-title
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
