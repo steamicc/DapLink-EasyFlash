@@ -19,13 +19,13 @@ impl LogWidget {
         self.log.push(entry);
     }
 
-    pub fn from_log_entries(&mut self, log: &LogEntries) {
+    pub fn take_log_entries(&mut self, log: &LogEntries) {
         while let Some(entry) = log.pop() {
             self.log.push(entry);
         }
     }
 
-    pub fn view(&self) -> Element<Message> {
+    pub fn view(&self) -> Element<'_, Message> {
         let iter: Vec<Element<Message>> = self
             .log
             .as_deque()

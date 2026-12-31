@@ -23,21 +23,19 @@ pub fn get_list_disks() -> Vec<DiskResult> {
 
     for disk in &disks {
         #[cfg(target_os = "windows")]
-        match disk.name().to_str() {
-            Some(s) => result.push(DiskResult {
+        if let Some(s) = disk.name().to_str() {
+            result.push(DiskResult {
                 name: s.into(),
                 path: disk.mount_point().into(),
-            }),
-            None => (),
+            })
         };
 
         #[cfg(not(target_os = "windows"))]
-        match disk.mount_point().file_name().and_then(|f| f.to_str()) {
-            Some(s) => result.push(DiskResult {
+        if let Some(s) = disk.mount_point().file_name().and_then(|f| f.to_str()) {
+            result.push(DiskResult {
                 name: s.into(),
                 path: disk.mount_point().into(),
-            }),
-            None => (),
+            })
         };
     }
 

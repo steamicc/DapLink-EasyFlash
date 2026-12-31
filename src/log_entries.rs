@@ -25,7 +25,7 @@ impl LogEntries {
         self.entries.borrow_mut().pop_front()
     }
 
-    pub fn as_deque(&self) -> Ref<VecDeque<LogType>> {
+    pub fn as_deque(&self) -> Ref<'_, VecDeque<LogType>> {
         self.entries.borrow()
     }
 }

@@ -17,9 +17,8 @@ pub async fn select_file(current: PathBuf, title: &str, allow_hex: bool) -> Opti
         if current.is_dir() {
             dialog = dialog.set_directory(current);
         } else {
-            match current.parent() {
-                Some(p) => dialog = dialog.set_directory(p),
-                None => (),
+            if let Some(p) = current.parent() {
+                dialog = dialog.set_directory(p)
             };
         }
     }

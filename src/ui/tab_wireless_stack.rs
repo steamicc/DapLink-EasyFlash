@@ -1,7 +1,6 @@
 use std::{
     cmp::Ordering,
     fs,
-    future::Future,
     io::{self, Write},
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -9,17 +8,14 @@ use std::{
 
 use async_io::Timer;
 
+use super::form::{form, form_row};
 use iced::{
     alignment::Horizontal,
-    futures::{
-        channel::mpsc::{self, Sender},
-        SinkExt,
-    },
+    futures::{channel::mpsc::Sender, SinkExt},
     stream::channel,
     widget::{button, center, column, container, opaque, pick_list, row, stack, text},
     Element, Length, Task, Theme,
 };
-use super::form::{form, form_row};
 
 /// Fits "Wireless Stack", the longest label of this tab.
 const LABEL_WIDTH: f32 = 120.0;
@@ -84,7 +80,7 @@ const VERSION_RECHECK_WINDOW: Duration = Duration::from_secs(30);
 /// Pause between two VERSION reads in that window.
 const VERSION_RECHECK_INTERVAL: Duration = Duration::from_secs(2);
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct TabWirelessStack {
     fw_selected: WirelessStackFile,
     #[serde(skip)]
@@ -131,7 +127,7 @@ impl TabWirelessStack {
         self.is_readonly
     }
 
-    pub fn view(&self) -> Element<Message> {
+    pub fn view(&self) -> Element<'_, Message> {
         let grid_fields = form(vec![
             form_row(
                 "Wireless Stack",
@@ -220,7 +216,7 @@ impl TabWirelessStack {
                 };
             }
             TabWsMessage::LogMessage(log) => self.log.push(log),
-            TabWsMessage::LogMessages(entries) => self.log.from_log_entries(&entries),
+            TabWsMessage::LogMessages(entries) => self.log.take_log_entries(&entries),
         }
 
         Task::none()
@@ -545,7 +541,6 @@ impl TabWirelessStack {
         })
     }
 
-
     fn merge_ws_hex(first: &Path, second: &Path, result: &Path) -> Result<(), String> {
         let mut result_file = fs::OpenOptions::new()
             .append(false)
@@ -649,9 +644,9 @@ impl TabWirelessStack {
 
             self.serial_available_port.sort_by(|a, b| {
                 if a.product.is_none() && b.product.is_some() {
-                    return Ordering::Greater;
+                    Ordering::Greater
                 } else if a.product.is_some() && b.product.is_none() {
-                    return Ordering::Less;
+                    Ordering::Less
                 } else {
                     a.port.cmp(&b.port)
                 }
@@ -674,12 +669,10 @@ impl TabWirelessStack {
     fn test_serial_port(port: &str) -> Result<(), String> {
         match Self::open_port(port) {
             Ok(_) => Ok(()),
-            Err(e) => {
-                return Err(format!(
-                    "Failed to open serial port \"{}\". Error: {}",
-                    port, e
-                ));
-            }
+            Err(e) => Err(format!(
+                "Failed to open serial port \"{}\". Error: {}",
+                port, e
+            )),
         }
     }
 
@@ -692,7 +685,7 @@ impl TabWirelessStack {
         timeout: Option<Duration>,
     ) -> Result<String, String> {
         if let Err(e) = port.write_all(send_buf) {
-            return Err(format!("Serial write failed: {}", e.to_string()));
+            return Err(format!("Serial write failed: {}", e));
         }
 
         port.flush().map_err(|_| "Failed to flush serial.")?;
@@ -700,7 +693,7 @@ impl TabWirelessStack {
         let old_timeout = port.timeout();
 
         if let Some(ref t) = timeout {
-            port.set_timeout(t.clone()).map_err(|x| x.to_string())?;
+            port.set_timeout(*t).map_err(|x| x.to_string())?;
         }
 
         Timer::after(wait_time.unwrap_or(Duration::from_secs(1))).await;
@@ -724,7 +717,7 @@ impl TabWirelessStack {
         let old_timeout = port.timeout();
 
         if let Some(ref t) = timeout {
-            port.set_timeout(t.clone()).map_err(|x| x.to_string())?;
+            port.set_timeout(*t).map_err(|x| x.to_string())?;
         }
 
         let mut buf = [0];
@@ -750,7 +743,7 @@ impl TabWirelessStack {
         Ok(result)
     }
 
-    fn parse_result<'a, T: serde::Deserialize<'a>>(result: &'a String) -> Result<T, String> {
+    fn parse_result<'a, T: serde::Deserialize<'a>>(result: &'a str) -> Result<T, String> {
         match serde_json::from_str(result) {
             Ok(obj) => Ok(obj),
             Err(e) => Err(format!("Failed to parse json. Error: {e}")),
@@ -878,23 +871,10 @@ impl OperatorIo for SerialOperatorIo<'_> {
     }
 }
 
-impl Default for TabWirelessStack {
-    fn default() -> Self {
-        Self {
-            fw_selected: Default::default(),
-            serial_available_port: Default::default(),
-            serial_selected: Default::default(),
-            log: Default::default(),
-            is_readonly: false,
-            fus_upgrade_attempts: 0,
-        }
-    }
-}
-
 impl std::fmt::Display for SerialPortInfo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if let Some(product) = self.product.as_ref() {
-            f.write_str(&format!("{} - {}", &self.port, product))
+            f.write_str(&format!("{} - {}", self.port, product))
         } else {
             f.write_str(&self.port)
         }

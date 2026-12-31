@@ -87,26 +87,23 @@ impl TabDaplink {
             }
 
             TabDaplinkMessage::SelectBootloader(p) => {
-                match p {
-                    Some(p) => self.bootloader_path = p,
-                    None => (),
+                if let Some(p) = p {
+                    self.bootloader_path = p
                 };
 
                 self.is_readonly = false;
             }
 
             TabDaplinkMessage::SelectFirmware(p) => {
-                match p {
-                    Some(p) => self.firmware_path = p,
-                    None => (),
+                if let Some(p) = p {
+                    self.firmware_path = p
                 };
                 self.is_readonly = false;
             }
 
             TabDaplinkMessage::SelectUserFile(p) => {
-                match p {
-                    Some(p) => self.user_file_path = p,
-                    None => (),
+                if let Some(p) = p {
+                    self.user_file_path = p
                 };
                 self.is_readonly = false;
             }
@@ -161,107 +158,112 @@ impl TabDaplink {
             }
 
             TabDaplinkMessage::DoneUnlockProcess(result) => {
-                if result.is_err() {
-                    self.log_widget.push(LogType::Error(format!(
-                        "Failed to run unlock process. Error: {}",
-                        result.err().unwrap()
-                    )));
-                } else {
-                    let result = result.unwrap();
+                match result {
+                    Err(e) => {
+                        self.log_widget.push(LogType::Error(format!(
+                            "Failed to run unlock process. Error: {}",
+                            e
+                        )));
+                    }
+                    Ok(result) => {
+                        self.log_widget.take_log_entries(&result.log);
 
-                    self.log_widget.from_log_entries(&result.log);
-
-                    match result.code {
-                        Some(code) => {
-                            if code == 0 {
-                                self.log_widget.push(LogType::InfoNoPrefix("\n\n".into()));
-                                self.log_widget.push(LogType::Info("Erase target".into()));
-                                return Task::perform(open_ocd_task::erase_target(), |x| {
-                                    Message::DapLink(TabDaplinkMessage::DoneEraseProcess(x))
-                                });
-                            } else {
-                                self.log_widget
-                                    .push(LogType::Warning(format!("Exit code: {}", code)));
+                        match result.code {
+                            Some(code) => {
+                                if code == 0 {
+                                    self.log_widget.push(LogType::InfoNoPrefix("\n\n".into()));
+                                    self.log_widget.push(LogType::Info("Erase target".into()));
+                                    return Task::perform(open_ocd_task::erase_target(), |x| {
+                                        Message::DapLink(TabDaplinkMessage::DoneEraseProcess(x))
+                                    });
+                                } else {
+                                    self.log_widget
+                                        .push(LogType::Warning(format!("Exit code: {}", code)));
+                                }
                             }
+                            None => self
+                                .log_widget
+                                .push(LogType::Warning("Process terminated by signal.".into())),
                         }
-                        None => self
-                            .log_widget
-                            .push(LogType::Warning("Process terminated by signal.".into())),
                     }
                 }
                 return Task::done(Message::DapLink(TabDaplinkMessage::DoneProcess));
             }
             TabDaplinkMessage::DoneEraseProcess(result) => {
-                if result.is_err() {
-                    self.log_widget.push(LogType::Error(format!(
-                        "Failed to run erase process. Error: {}",
-                        result.err().unwrap()
-                    )));
-                } else {
-                    let result = result.unwrap();
+                match result {
+                    Err(e) => {
+                        self.log_widget.push(LogType::Error(format!(
+                            "Failed to run erase process. Error: {}",
+                            e
+                        )));
+                    }
+                    Ok(result) => {
+                        self.log_widget.take_log_entries(&result.log);
 
-                    self.log_widget.from_log_entries(&result.log);
+                        match result.code {
+                            Some(code) => {
+                                if code == 0 {
+                                    self.log_widget.push(LogType::InfoNoPrefix("\n\n".into()));
+                                    self.log_widget
+                                        .push(LogType::Info("Flash bootloader".into()));
 
-                    match result.code {
-                        Some(code) => {
-                            if code == 0 {
-                                self.log_widget.push(LogType::InfoNoPrefix("\n\n".into()));
-                                self.log_widget
-                                    .push(LogType::Info("Flash bootloader".into()));
-
-                                return Task::perform(
-                                    open_ocd_task::flash_target(self.bootloader_path.clone()),
-                                    |x| Message::DapLink(TabDaplinkMessage::DoneFlashProcess(x)),
-                                );
-                            } else {
-                                self.log_widget
-                                    .push(LogType::Warning(format!("Exit code: {}", code)));
+                                    return Task::perform(
+                                        open_ocd_task::flash_target(self.bootloader_path.clone()),
+                                        |x| {
+                                            Message::DapLink(TabDaplinkMessage::DoneFlashProcess(x))
+                                        },
+                                    );
+                                } else {
+                                    self.log_widget
+                                        .push(LogType::Warning(format!("Exit code: {}", code)));
+                                }
                             }
+                            None => self
+                                .log_widget
+                                .push(LogType::Warning("Process terminated by signal.".into())),
                         }
-                        None => self
-                            .log_widget
-                            .push(LogType::Warning("Process terminated by signal.".into())),
                     }
                 }
                 return Task::done(Message::DapLink(TabDaplinkMessage::DoneProcess));
             }
             TabDaplinkMessage::DoneFlashProcess(result) => {
-                if result.is_err() {
-                    self.log_widget.push(LogType::Error(format!(
-                        "Failed to run erase process. Error: {}",
-                        result.err().unwrap()
-                    )));
-                } else {
-                    let result = result.unwrap();
+                match result {
+                    Err(e) => {
+                        self.log_widget.push(LogType::Error(format!(
+                            "Failed to run erase process. Error: {}",
+                            e
+                        )));
+                    }
+                    Ok(result) => {
+                        self.log_widget.take_log_entries(&result.log);
 
-                    self.log_widget.from_log_entries(&result.log);
-
-                    match result.code {
-                        Some(code) => {
-                            if code == 0 {
-                                self.log_widget.push(LogType::InfoNoPrefix("\n\n".into()));
-                                self.log_widget.push(LogType::Info(format!(
-                                    "Wait for '{MAINTENANCE_DISK_NAME}' drive"
-                                )));
-                                return Task::perform(
-                                    disk_tool::wait_for_drive(
-                                        MAINTENANCE_DISK_NAME.into(),
-                                        Duration::from_secs(self.target_waiting_time),
-                                    ),
-                                    |x| {
-                                        Message::DapLink(
-                                            TabDaplinkMessage::DoneWaitMaintenanceDisk(x),
-                                        )
-                                    },
-                                );
-                            } else {
-                                self.log_widget
-                                    .push(LogType::Warning(format!("Exit code: {}", code)));
+                        match result.code {
+                            Some(code) => {
+                                if code == 0 {
+                                    self.log_widget.push(LogType::InfoNoPrefix("\n\n".into()));
+                                    self.log_widget.push(LogType::Info(format!(
+                                        "Wait for '{MAINTENANCE_DISK_NAME}' drive"
+                                    )));
+                                    return Task::perform(
+                                        disk_tool::wait_for_drive(
+                                            MAINTENANCE_DISK_NAME.into(),
+                                            Duration::from_secs(self.target_waiting_time),
+                                        ),
+                                        |x| {
+                                            Message::DapLink(
+                                                TabDaplinkMessage::DoneWaitMaintenanceDisk(x),
+                                            )
+                                        },
+                                    );
+                                } else {
+                                    self.log_widget
+                                        .push(LogType::Warning(format!("Exit code: {}", code)));
+                                }
                             }
+                            None => self
+                                .log_widget
+                                .push(LogType::Warning("Process terminated by signal.".into())),
                         }
-                        None => self
-                            .log_widget
-                            .push(LogType::Warning("Process terminated by signal.".into())),
                     }
                 }
                 return Task::done(Message::DapLink(TabDaplinkMessage::DoneProcess));
@@ -353,7 +355,7 @@ impl TabDaplink {
         Task::none()
     }
 
-    pub fn view(&self) -> Element<Message> {
+    pub fn view(&self) -> Element<'_, Message> {
         let grid_files = form(vec![
             form_row(
                 "Bootloader file",
@@ -465,7 +467,7 @@ impl TabDaplink {
             return false;
         }
 
-        let user_path_set = self.user_file_path.as_os_str().len() > 0;
+        let user_path_set = !self.user_file_path.as_os_str().is_empty();
         if user_path_set && !self.user_file_path.exists() {
             self.log_widget.push(LogType::Warning(
                 "Invalide user file (no such file or directory).".to_owned(),
