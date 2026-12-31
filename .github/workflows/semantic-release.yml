@@ -22,6 +22,7 @@ jobs:
     # The release commit itself (pushed by this workflow) never needs a release.
     if: "!startsWith(github.event.head_commit.message, 'chore(release):')"
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       # No credentials left in .git/config: semantic-release pushes with the
       # App token it puts in its own push URL, nothing else gets a token.
